@@ -162,12 +162,7 @@ impl RawDomain for RationalDomain {
         left: &Rational,
         right: &Rational,
     ) -> ExactResult<Rational> {
-        let product_denominator = left.denominator() * right.denominator();
-        Rational::new(
-            target.numerator() * &product_denominator
-                + left.numerator() * right.numerator() * target.denominator(),
-            target.denominator() * product_denominator,
-        )
+        Ok(target.add(&left.multiply(right)))
     }
     fn subtract_product(
         &mut self,
@@ -175,12 +170,7 @@ impl RawDomain for RationalDomain {
         left: &Rational,
         right: &Rational,
     ) -> ExactResult<Rational> {
-        let product_denominator = left.denominator() * right.denominator();
-        Rational::new(
-            target.numerator() * &product_denominator
-                - left.numerator() * right.numerator() * target.denominator(),
-            target.denominator() * product_denominator,
-        )
+        Ok(target.subtract(&left.multiply(right)))
     }
     fn inverse(&mut self, value: &Rational) -> ExactResult<Rational> {
         Rational::one().divide(value)
@@ -220,8 +210,8 @@ impl CoefficientDomain {
             .iter()
             .take(context.degree)
             .map(|coefficient| {
-                (coefficient.denominator() == &BigInt::from(1))
-                    .then(|| coefficient.numerator().clone())
+                (coefficient.denominator_bigint() == BigInt::from(1))
+                    .then(|| coefficient.numerator_bigint())
             })
             .collect();
         Self {
@@ -253,8 +243,9 @@ fn bigint_gcd(mut left: BigInt, mut right: BigInt) -> BigInt {
 fn coefficient_common_denominator(value: &[Rational]) -> BigInt {
     let mut denominator = BigInt::from(1);
     for coefficient in value {
-        let gcd = bigint_gcd(denominator.clone(), coefficient.denominator().clone());
-        denominator = (denominator / gcd) * coefficient.denominator();
+        let den = coefficient.denominator_bigint();
+        let gcd = bigint_gcd(denominator.clone(), den.clone());
+        denominator = (denominator / gcd) * den;
     }
     denominator
 }
@@ -262,7 +253,9 @@ fn coefficient_common_denominator(value: &[Rational]) -> BigInt {
 fn coefficient_integer_numerators(value: &[Rational], denominator: &BigInt) -> Vec<BigInt> {
     value
         .iter()
-        .map(|coefficient| coefficient.numerator() * (denominator / coefficient.denominator()))
+        .map(|coefficient| {
+            coefficient.numerator_bigint() * (denominator / coefficient.denominator_bigint())
+        })
         .collect()
 }
 
@@ -831,14 +824,6 @@ pub(crate) fn rational_raw_multiply(
     right: &RationalRawMatrix,
 ) -> ExactResult<RationalRawMatrix> {
     raw_multiply(&mut RationalDomain, left, right)
-}
-
-pub(crate) fn coefficient_raw_multiply(
-    context: Arc<CoefficientFieldContext>,
-    left: &CoefficientRawMatrix,
-    right: &CoefficientRawMatrix,
-) -> ExactResult<CoefficientRawMatrix> {
-    raw_multiply(&mut CoefficientDomain::new(context), left, right)
 }
 
 pub(crate) fn rational_raw_rref(

@@ -4,10 +4,10 @@ use crate::error::{ExactResult, fail};
 use crate::exact::{CyclotomicContext, Element};
 use crate::native_backend::{
     coefficient_field_from_cyclotomic, coefficient_raw_common_kernel, coefficient_raw_from_exact,
-    coefficient_raw_multiply, coefficient_raw_null_space, coefficient_raw_rref,
-    coefficient_raw_to_exact, coefficient_work_plan, coefficient_work_plan_lift_basis,
-    rational_raw_common_kernel, rational_raw_from_exact, rational_raw_multiply,
-    rational_raw_null_space, rational_raw_rref, rational_raw_to_exact,
+    coefficient_raw_null_space, coefficient_raw_rref, coefficient_raw_to_exact,
+    coefficient_work_plan, coefficient_work_plan_lift_basis, rational_raw_common_kernel,
+    rational_raw_from_exact, rational_raw_multiply, rational_raw_null_space, rational_raw_rref,
+    rational_raw_to_exact,
 };
 use std::sync::Arc;
 
@@ -36,7 +36,10 @@ impl ExactMatrix {
                 "matrix entry count does not match shape",
             );
         }
-        if entries.iter().any(|entry| entry.context() != &context) {
+        if entries
+            .iter()
+            .any(|entry| !Arc::ptr_eq(entry.context(), &context) && entry.context() != &context)
+        {
             return fail("ConductorMismatch", "matrix entry has a different context");
         }
         Ok(Self {
@@ -68,8 +71,9 @@ impl ExactMatrix {
             crate::ExactError::new("MalformedSerialization", "matrix shape overflows")
         })?;
         let mut entries = vec![Element::zero(context)?; count];
+        let one = Element::one(context)?;
         for index in 0..dimension {
-            entries[index * dimension + index] = Element::one(context)?;
+            entries[index * dimension + index] = one.clone();
         }
         Self::new(Arc::clone(context), dimension, dimension, entries)
     }
@@ -115,16 +119,16 @@ impl ExactMatrix {
         let mut entries = Vec::with_capacity(self.entries.len());
         for column in 0..self.columns {
             for row in 0..self.rows {
-                entries.push(self.entry(row, column)?.clone());
+                entries.push(self.entries[row * self.columns + column].clone());
             }
         }
         Self::new(Arc::clone(&self.context), self.columns, self.rows, entries)
     }
 }
 
-/// Port of `cqMatrixMultiply`.
+/// Port of `cqMatrixMultiply`, skipping zero entries on both operands.
 pub fn multiply(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMatrix> {
-    if left.context != right.context {
+    if !Arc::ptr_eq(&left.context, &right.context) && left.context != right.context {
         return fail("ConductorMismatch", "matrix multiplication contexts differ");
     }
     if left.columns != right.rows {
@@ -132,6 +136,12 @@ pub fn multiply(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMat
             "DimensionMismatch",
             "matrix multiplication dimensions do not match",
         );
+    }
+    let count = left.rows.checked_mul(right.columns).ok_or_else(|| {
+        crate::ExactError::new("MalformedSerialization", "matrix product shape overflows")
+    })?;
+    if count == 0 || left.columns == 0 {
+        return ExactMatrix::zero(&left.context, left.rows, right.columns);
     }
     if left.context.conductor == 1 {
         return rational_raw_to_exact(
@@ -142,15 +152,42 @@ pub fn multiply(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMat
             )?,
         );
     }
-    let field = coefficient_field_from_cyclotomic(&left.context);
-    coefficient_raw_to_exact(
-        &left.context,
-        &coefficient_raw_multiply(
-            field,
-            &coefficient_raw_from_exact(left)?,
-            &coefficient_raw_from_exact(right)?,
-        )?,
-    )
+    let right_nz: Vec<Vec<(usize, &Element)>> = (0..right.rows)
+        .map(|row| {
+            let offset = row * right.columns;
+            (0..right.columns)
+                .filter_map(|col| {
+                    let val = &right.entries[offset + col];
+                    (!val.is_zero()).then_some((col, val))
+                })
+                .collect()
+        })
+        .collect();
+    let zero = Element::zero(&left.context)?;
+    let mut entries = vec![zero; count];
+    for row in 0..left.rows {
+        let left_offset = row * left.columns;
+        let out_offset = row * right.columns;
+        for (inner, r_row) in right_nz.iter().enumerate() {
+            if r_row.is_empty() {
+                continue;
+            }
+            let left_value = &left.entries[left_offset + inner];
+            if left_value.is_zero() {
+                continue;
+            }
+            for &(col, right_value) in r_row {
+                let prod = left_value.multiply(right_value)?;
+                let slot = &mut entries[out_offset + col];
+                *slot = if slot.is_zero() {
+                    prod
+                } else {
+                    slot.add(&prod)?
+                };
+            }
+        }
+    }
+    ExactMatrix::new(Arc::clone(&left.context), left.rows, right.columns, entries)
 }
 
 /// Port of `cqMatrixVerticalStack`.
