@@ -11,8 +11,8 @@ pub use band_trace::{
 };
 pub use bond_constraint::{
     BondConstraintData, BondConstraintOrbit, compile_bond_constraints,
-    compile_bond_constraints_with_continuous, compile_hermitian_bond_constraints,
-    compile_hermitian_bond_constraints_with_continuous,
+    compile_bond_constraints_with_continuous, compile_bond_constraints_with_options,
+    compile_hermitian_bond_constraints, compile_hermitian_bond_constraints_with_continuous,
 };
 pub use bond_orbit::{
     DirectedBondOrbit, DirectedBondOrbitData, DirectedBondOrbitMember, compile_directed_bond_orbits,

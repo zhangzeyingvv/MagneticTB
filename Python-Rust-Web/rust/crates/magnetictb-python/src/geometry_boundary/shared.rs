@@ -38,9 +38,9 @@ use magnetictb_symmetry::{
 };
 use magnetictb_tight_binding::{
     BandTraceInput, BondConstraintData, DirectedBondOrbitData, NumericSymmetryOperation,
-    compile_bond_constraints, compile_bond_constraints_with_continuous,
-    compile_directed_bond_orbits, compile_hermitian_bond_constraints, compute_band_trace,
-    fourier_coefficients, reconstruct_solved_bond_model, verify_hamiltonian_symmetry,
+    compile_bond_constraints_with_options, compile_directed_bond_orbits,
+    compile_hermitian_bond_constraints, compute_band_trace, fourier_coefficients,
+    reconstruct_solved_bond_model, verify_hamiltonian_symmetry,
 };
 use nalgebra::{Complex, DMatrix, Matrix3, Vector3};
 use serde::de::DeserializeOwned;

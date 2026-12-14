@@ -164,22 +164,6 @@ impl Rational {
         }
     }
 
-    #[must_use]
-    pub(crate) fn numerator_bigint(&self) -> BigInt {
-        match &self.repr {
-            RationalRepr::Small(n, _) => BigInt::from(*n),
-            RationalRepr::Big(value) => value.numer().clone(),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn denominator_bigint(&self) -> BigInt {
-        match &self.repr {
-            RationalRepr::Small(_, d) => BigInt::from(*d),
-            RationalRepr::Big(value) => value.denom().clone(),
-        }
-    }
-
     /// Convert an exact rational to the nearest finite binary64 value.
     ///
     /// This is intentionally an explicit boundary operation. Exact algebra

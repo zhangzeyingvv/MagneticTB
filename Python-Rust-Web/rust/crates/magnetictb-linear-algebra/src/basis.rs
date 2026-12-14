@@ -136,7 +136,7 @@ pub fn real_coordinates_to_matrix(
         ));
     }
     for coordinate in coordinates {
-        if coordinate.conjugate()? != *coordinate {
+        if !coordinate.is_zero() && coordinate.conjugate()? != *coordinate {
             return Err(ExactError::new(
                 "InvalidRealCoordinate",
                 "a real operator-space coordinate is not exactly real",

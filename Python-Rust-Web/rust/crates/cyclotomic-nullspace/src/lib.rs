@@ -12,17 +12,74 @@ pub use exact::{
     euler_phi, make_context,
 };
 pub use matrix::{
-    CommonKernelResult, CompiledProblem, ExactMatrix, KernelResult, RrefResult, common_kernel,
-    multiply, null_space, rref, verify_common_kernel, vertical_stack,
+    CommonKernelResult, CompiledProblem, ExactMatrix, KernelResult, RrefResult, SparseExactRow,
+    common_kernel, common_kernel_sparse, multiply, null_space, rref, sparse_rank,
+    verify_common_kernel, vertical_stack,
 };
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CyclotomicContext, Element, ExactMatrix, Rational, cyclotomic_polynomial, make_context,
-        multiply,
+        CyclotomicContext, Element, ExactMatrix, Rational, common_kernel_sparse,
+        cyclotomic_polynomial, make_context, multiply, sparse_rank,
     };
     use std::sync::Arc;
+
+    /// Independent textbook dense RREF over `Element` (never calls `native_backend`).
+    fn independent_dense_nullspace(
+        context: &Arc<CyclotomicContext>,
+        columns: usize,
+        blocks: &[Vec<Vec<(usize, Element)>>],
+    ) -> (ExactMatrix, usize) {
+        let zero = Element::zero(context).expect("0");
+        let one = Element::one(context).expect("1");
+        let mut rows: Vec<Vec<Element>> = Vec::new();
+        for block in blocks {
+            for sparse in block {
+                let mut dense = vec![zero.clone(); columns];
+                for (col, val) in sparse {
+                    dense[*col] = dense[*col].add(val).expect("add");
+                }
+                rows.push(dense);
+            }
+        }
+        let mut pivot_row = 0;
+        let mut pivot_cols = Vec::new();
+        for col in 0..columns {
+            let Some(found) = (pivot_row..rows.len()).find(|&r| !rows[r][col].is_zero()) else {
+                continue;
+            };
+            rows.swap(pivot_row, found);
+            let inv = rows[pivot_row][col].inverse().expect("inv");
+            for cell in &mut rows[pivot_row] {
+                *cell = cell.multiply(&inv).expect("mul");
+            }
+            let pivot_copy = rows[pivot_row].clone();
+            for (r, row) in rows.iter_mut().enumerate() {
+                if r == pivot_row || row[col].is_zero() {
+                    continue;
+                }
+                let factor = row[col].clone();
+                for (c, pivot_val) in pivot_copy.iter().enumerate() {
+                    let sub = factor.multiply(pivot_val).expect("mul");
+                    row[c] = row[c].subtract(&sub).expect("sub");
+                }
+            }
+            pivot_cols.push(col);
+            pivot_row += 1;
+        }
+        let free_cols: Vec<usize> = (0..columns).filter(|c| !pivot_cols.contains(c)).collect();
+        let nullity = free_cols.len();
+        let mut basis = vec![zero.clone(); columns * nullity];
+        for (j, &fcol) in free_cols.iter().enumerate() {
+            basis[fcol * nullity + j] = one.clone();
+            for (r, &pcol) in pivot_cols.iter().enumerate() {
+                basis[pcol * nullity + j] = rows[r][fcol].negate().expect("neg");
+            }
+        }
+        let matrix = ExactMatrix::new(Arc::clone(context), columns, nullity, basis).expect("basis");
+        (matrix, pivot_cols.len())
+    }
 
     #[test]
     fn rational_small_and_big_arithmetic_is_exact_across_i64_boundary() {
@@ -190,6 +247,96 @@ mod tests {
         assert_eq!(
             canonical_elem.conjugate().expect("canonical conj").coefficients(),
             &[Rational::from_i64(1), Rational::from_i64(-1)]
+        );
+    }
+
+    #[test]
+    fn sparse_common_kernel_matches_independent_dense_oracle_across_domains() {
+        let context = make_context(24, 24).expect("context");
+        let z24 = Element::root_of_unity(&context, 24, 1).expect("z24");
+        let z24_conj = z24.conjugate().expect("conj");
+        let real_part = z24.add(&z24_conj).expect("2 cos(pi/12)");
+        let zero = Element::zero(&context).expect("0");
+        let one = Element::one(&context).expect("1");
+        let two = one.add(&one).expect("2");
+        let minus_one = one.negate().expect("-1");
+
+        // Block 1 (pure rational), Block 2 (maximal real subfield), Block 3 (full cyclotomic)
+        // with fill-in, back-substitution, dependent rows, unsorted/duplicate columns, and zeros.
+        let blocks = [
+            vec![
+                // Unsorted columns, duplicate column summing to 2, duplicate cancelling to 0, explicit zero.
+                vec![
+                    (3, minus_one.clone()),
+                    (1, one.clone()),
+                    (0, one.clone()),
+                    (1, one.clone()),
+                    (4, one.clone()),
+                    (4, minus_one.clone()),
+                    (2, zero.clone()),
+                ],
+                vec![
+                    (0, two.clone()),
+                    (1, two.add(&two).expect("4")),
+                    (3, two.negate().expect("-2")),
+                ],
+            ],
+            vec![vec![
+                (1, real_part.clone()),
+                (2, one.clone()),
+                (4, real_part.negate().expect("-r")),
+            ]],
+            vec![vec![
+                (2, z24.clone()),
+                (3, one.clone()),
+                (4, z24_conj.clone()),
+            ]],
+        ];
+
+        // Test each domain path separately: rational (blocks[..1]), real subfield (blocks[..2]), full (blocks).
+        for (slice, expected_nullities) in [
+            (&blocks[..1], vec![5, 4]),
+            (&blocks[..2], vec![5, 4, 3]),
+            (&blocks[..], vec![5, 4, 3, 2]),
+        ] {
+            let sparse_kernel =
+                common_kernel_sparse(&context, 5, slice).expect("sparse kernel");
+            let (expected_basis, expected_rank) = independent_dense_nullspace(&context, 5, slice);
+            assert_eq!(sparse_kernel.basis_matrix, expected_basis);
+            assert_eq!(sparse_kernel.rank, expected_rank);
+            assert_eq!(sparse_kernel.nullity, 5 - expected_rank);
+            assert_eq!(sparse_kernel.iteration_nullities, expected_nullities);
+            assert_eq!(
+                sparse_rank(&context, 5, slice).expect("rank"),
+                expected_rank
+            );
+        }
+
+        // Edge cases: 0 columns, empty blocks, full rank.
+        let empty = common_kernel_sparse(&context, 0, &[]).expect("0 cols");
+        assert_eq!((empty.rank, empty.nullity), (0, 0));
+        let rank0 = common_kernel_sparse(&context, 3, &[vec![]]).expect("rank 0");
+        assert_eq!((rank0.rank, rank0.nullity), (0, 3));
+        assert_eq!(sparse_rank(&context, 3, &[vec![]]).expect("rank 0"), 0);
+        let full = common_kernel_sparse(
+            &context,
+            2,
+            &[
+                vec![vec![(0, one.clone())], vec![(1, z24.clone())]],
+                vec![vec![(0, one.clone())]],
+            ],
+        )
+        .expect("full rank");
+        assert_eq!((full.rank, full.nullity), (2, 0));
+        assert_eq!(full.iteration_nullities, vec![2, 0, 0]);
+        assert_eq!(
+            sparse_rank(
+                &context,
+                2,
+                &[vec![vec![(0, one)], vec![(1, z24)]]]
+            )
+            .expect("full rank"),
+            2
         );
     }
 }

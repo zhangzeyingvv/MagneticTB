@@ -3,13 +3,14 @@
 use crate::error::{ExactResult, fail};
 use crate::exact::{CyclotomicContext, Element};
 use crate::native_backend::{
-    coefficient_field_from_cyclotomic, coefficient_raw_common_kernel, coefficient_raw_from_exact,
-    coefficient_raw_null_space, coefficient_raw_rref, coefficient_raw_to_exact,
-    coefficient_work_plan, coefficient_work_plan_lift_basis, rational_raw_common_kernel,
-    rational_raw_from_exact, rational_raw_multiply, rational_raw_null_space, rational_raw_rref,
-    rational_raw_to_exact,
+    coefficient_field_from_cyclotomic, coefficient_raw_from_exact, coefficient_raw_null_space,
+    coefficient_raw_rref, coefficient_raw_to_exact, rational_raw_from_exact,
+    rational_raw_multiply, rational_raw_null_space, rational_raw_rref, rational_raw_to_exact,
+    sparse_exact_common_kernel, sparse_exact_rank,
 };
 use std::sync::Arc;
+
+pub type SparseExactRow = Vec<(usize, Element)>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExactMatrix {
@@ -178,12 +179,14 @@ pub fn multiply(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMat
             }
             for &(col, right_value) in r_row {
                 let prod = left_value.multiply(right_value)?;
-                let slot = &mut entries[out_offset + col];
-                *slot = if slot.is_zero() {
-                    prod
-                } else {
-                    slot.add(&prod)?
-                };
+                if !prod.is_zero() {
+                    let slot = &mut entries[out_offset + col];
+                    *slot = if slot.is_zero() {
+                        prod
+                    } else {
+                        slot.add(&prod)?
+                    };
+                }
             }
         }
     }
@@ -197,7 +200,7 @@ pub fn vertical_stack(
     columns: usize,
 ) -> ExactResult<ExactMatrix> {
     let mut rows = 0usize;
-    let mut entries = Vec::new();
+    let mut total_entries = 0usize;
     for matrix in matrices {
         if matrix.context != *context {
             return fail("ConductorMismatch", "stacked matrix context differs");
@@ -208,6 +211,14 @@ pub fn vertical_stack(
         rows = rows.checked_add(matrix.rows).ok_or_else(|| {
             crate::ExactError::new("MalformedSerialization", "stacked row count overflows")
         })?;
+        total_entries = total_entries
+            .checked_add(matrix.entries.len())
+            .ok_or_else(|| {
+                crate::ExactError::new("MalformedSerialization", "stacked matrix size overflows")
+            })?;
+    }
+    let mut entries = Vec::with_capacity(total_entries);
+    for matrix in matrices {
         entries.extend(matrix.entries.iter().cloned());
     }
     ExactMatrix::new(Arc::clone(context), rows, columns, entries)
@@ -316,23 +327,48 @@ pub fn verify_common_kernel(constraints: &[ExactMatrix], basis_matrix: &ExactMat
     })
 }
 
-fn common_kernel_finalize(
-    problem: &CompiledProblem,
-    basis_matrix: ExactMatrix,
-    iteration_nullities: Vec<usize>,
-    rank: usize,
-    nullity: usize,
-    exact_residual_verified: bool,
+fn validate_sparse_blocks(
+    context: &Arc<CyclotomicContext>,
+    coordinate_dimension: usize,
+    blocks: &[Vec<SparseExactRow>],
+) -> ExactResult<()> {
+    for block in blocks {
+        for row in block {
+            for (col, elem) in row {
+                if *col >= coordinate_dimension {
+                    return fail(
+                        "DimensionMismatch",
+                        "sparse constraint column index exceeds coordinate dimension",
+                    );
+                }
+                if !Arc::ptr_eq(elem.context(), context) && elem.context() != context {
+                    return fail("ConductorMismatch", "sparse constraint context differs");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compute the exact canonical common kernel directly from sparse constraint blocks
+/// without allocating dense `coordinate_dimension x coordinate_dimension` matrices.
+pub fn common_kernel_sparse(
+    context: &Arc<CyclotomicContext>,
+    coordinate_dimension: usize,
+    blocks: &[Vec<SparseExactRow>],
 ) -> ExactResult<CommonKernelResult> {
+    validate_sparse_blocks(context, coordinate_dimension, blocks)?;
+    let (basis_matrix, iteration_nullities, rank, nullity, exact_residual_verified) =
+        sparse_exact_common_kernel(context, coordinate_dimension, blocks)?;
     let monotone = iteration_nullities
         .windows(2)
         .all(|pair| pair[0] >= pair[1]);
     if !exact_residual_verified
-        || basis_matrix.rows != problem.coordinate_dimension
+        || basis_matrix.rows != coordinate_dimension
         || basis_matrix.columns != nullity
-        || rank + nullity != problem.coordinate_dimension
-        || iteration_nullities.len() != problem.constraints.len() + 1
-        || iteration_nullities.first() != Some(&problem.coordinate_dimension)
+        || rank + nullity != coordinate_dimension
+        || iteration_nullities.len() != blocks.len() + 1
+        || iteration_nullities.first() != Some(&coordinate_dimension)
         || iteration_nullities.last() != Some(&nullity)
         || !monotone
     {
@@ -352,6 +388,16 @@ fn common_kernel_finalize(
     })
 }
 
+/// Compute the exact rank of a stacked collection of sparse constraint blocks.
+pub fn sparse_rank(
+    context: &Arc<CyclotomicContext>,
+    coordinate_dimension: usize,
+    blocks: &[Vec<SparseExactRow>],
+) -> ExactResult<usize> {
+    validate_sparse_blocks(context, coordinate_dimension, blocks)?;
+    sparse_exact_rank(context, coordinate_dimension, blocks)
+}
+
 /// Direct port of `CyclotomicCommonKernel`.
 pub fn common_kernel(problem: &CompiledProblem) -> ExactResult<CommonKernelResult> {
     for constraint in &problem.constraints {
@@ -365,46 +411,26 @@ pub fn common_kernel(problem: &CompiledProblem) -> ExactResult<CommonKernelResul
             );
         }
     }
-    if problem.context.conductor == 1 {
-        let constraints = problem
-            .constraints
-            .iter()
-            .map(rational_raw_from_exact)
-            .collect::<ExactResult<Vec<_>>>()?;
-        let raw = rational_raw_common_kernel(problem.coordinate_dimension, &constraints)?;
-        let basis = rational_raw_to_exact(&problem.context, &raw.basis_matrix)?;
-        return common_kernel_finalize(
-            problem,
-            basis,
-            raw.iteration_nullities,
-            raw.rank,
-            raw.nullity,
-            raw.exact_residual_verified,
-        );
-    }
-    let full_constraints = problem
+    let sparse_blocks: Vec<Vec<SparseExactRow>> = problem
         .constraints
         .iter()
-        .map(coefficient_raw_from_exact)
-        .collect::<ExactResult<Vec<_>>>()?;
-    let plan = coefficient_work_plan(
-        &problem.context,
-        problem.coordinate_dimension,
-        &full_constraints,
-    )?;
-    let raw = coefficient_raw_common_kernel(
-        plan.coordinate_dimension,
-        &plan.raw_constraints,
-        Arc::clone(&plan.field_context),
-    )?;
-    let lifted = coefficient_work_plan_lift_basis(&plan, &raw.basis_matrix)?;
-    let basis = coefficient_raw_to_exact(&problem.context, &lifted)?;
-    common_kernel_finalize(
-        problem,
-        basis,
-        raw.iteration_nullities,
-        raw.rank,
-        raw.nullity,
-        raw.exact_residual_verified,
-    )
+        .map(|matrix| {
+            let mut rows = Vec::new();
+            for r in 0..matrix.rows {
+                let offset = r * matrix.columns;
+                let mut row = Vec::new();
+                for c in 0..matrix.columns {
+                    let elem = &matrix.entries[offset + c];
+                    if !elem.is_zero() {
+                        row.push((c, elem.clone()));
+                    }
+                }
+                if !row.is_empty() {
+                    rows.push(row);
+                }
+            }
+            rows
+        })
+        .collect();
+    common_kernel_sparse(&problem.context, problem.coordinate_dimension, &sparse_blocks)
 }
