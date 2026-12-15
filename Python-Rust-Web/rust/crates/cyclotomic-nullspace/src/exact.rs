@@ -4,35 +4,109 @@
 use crate::error::{ExactResult, fail};
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, ToPrimitive, Zero};
-use std::collections::BTreeMap;
+use num_traits::{ToPrimitive, Zero};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Rational(BigRational);
+#[derive(Clone, Debug)]
+enum RationalRepr {
+    /// Always canonical: `den > 0`, `gcd(|num|, den) == 1`; zero is `(0, 1)`.
+    Small(i64, i64),
+    /// Strictly outside `Small(i64, i64)` range, always reduced by `BigRational`.
+    Big(Box<BigRational>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Rational {
+    repr: RationalRepr,
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
 
 impl Rational {
-    #[must_use]
-    pub fn zero() -> Self {
-        Self(BigRational::zero())
+    fn from_big(value: BigRational) -> Self {
+        if let (Some(n), Some(d)) = (value.numer().to_i64(), value.denom().to_i64()) {
+            Self {
+                repr: RationalRepr::Small(n, d),
+            }
+        } else {
+            Self {
+                repr: RationalRepr::Big(Box::new(value)),
+            }
+        }
+    }
+
+    fn from_i128_reduced(mut num: i128, mut den: i128) -> Self {
+        debug_assert!(den != 0, "rational denominator must be nonzero");
+        if num == 0 {
+            return Self::zero();
+        }
+        if den < 0 {
+            match (num.checked_neg(), den.checked_neg()) {
+                (Some(n), Some(d)) => {
+                    num = n;
+                    den = d;
+                }
+                _ => {
+                    return Self::from_big(BigRational::new(BigInt::from(num), BigInt::from(den)));
+                }
+            }
+        }
+        let g = gcd_u128(num.unsigned_abs(), den.unsigned_abs());
+        let g_signed = i128::try_from(g).expect("gcd of i128 values fits in i128");
+        let n = num / g_signed;
+        let d = den / g_signed;
+        if let (Ok(n64), Ok(d64)) = (i64::try_from(n), i64::try_from(d)) {
+            Self {
+                repr: RationalRepr::Small(n64, d64),
+            }
+        } else {
+            Self::from_big(BigRational::new(BigInt::from(n), BigInt::from(d)))
+        }
+    }
+
+    pub(crate) fn to_big_rational(&self) -> BigRational {
+        match &self.repr {
+            RationalRepr::Small(n, d) => BigRational::new(BigInt::from(*n), BigInt::from(*d)),
+            RationalRepr::Big(value) => (**value).clone(),
+        }
     }
 
     #[must_use]
-    pub fn one() -> Self {
-        Self(BigRational::one())
+    pub const fn zero() -> Self {
+        Self {
+            repr: RationalRepr::Small(0, 1),
+        }
     }
 
     #[must_use]
-    pub fn from_i64(value: i64) -> Self {
-        Self(BigRational::from_integer(BigInt::from(value)))
+    pub const fn one() -> Self {
+        Self {
+            repr: RationalRepr::Small(1, 1),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_i64(value: i64) -> Self {
+        Self {
+            repr: RationalRepr::Small(value, 1),
+        }
     }
 
     pub fn new(numerator: BigInt, denominator: BigInt) -> ExactResult<Self> {
         if denominator.is_zero() {
             return fail("DivisionByZero", "rational denominator is zero");
         }
-        Ok(Self(BigRational::new(numerator, denominator)))
+        Ok(Self::from_big(BigRational::new(numerator, denominator)))
     }
 
     pub fn parse(numerator: &str, denominator: &str) -> ExactResult<Self> {
@@ -43,6 +117,12 @@ impl Rational {
         if !valid_integer(numerator) || !valid_integer(denominator) {
             return fail("MalformedSerialization", "invalid integer string");
         }
+        if let (Ok(n), Ok(d)) = (numerator.parse::<i64>(), denominator.parse::<i64>()) {
+            if d == 0 {
+                return fail("DivisionByZero", "rational denominator is zero");
+            }
+            return Ok(Self::from_i128_reduced(i128::from(n), i128::from(d)));
+        }
         let parsed_numerator = BigInt::from_str(numerator)
             .map_err(|_| crate::ExactError::new("MalformedSerialization", "invalid numerator"))?;
         let parsed_denominator = BigInt::from_str(denominator)
@@ -51,23 +131,53 @@ impl Rational {
     }
 
     #[must_use]
-    pub fn is_zero(&self) -> bool {
-        self.0.is_zero()
+    pub const fn is_zero(&self) -> bool {
+        matches!(self.repr, RationalRepr::Small(0, _))
+    }
+
+    #[must_use]
+    pub(crate) const fn is_one(&self) -> bool {
+        matches!(self.repr, RationalRepr::Small(1, 1))
     }
 
     #[must_use]
     pub fn is_integer(&self) -> bool {
-        self.0.is_integer()
+        match &self.repr {
+            RationalRepr::Small(_, d) => *d == 1,
+            RationalRepr::Big(value) => value.is_integer(),
+        }
     }
 
     #[must_use]
     pub fn numerator_string(&self) -> String {
-        self.0.numer().to_string()
+        match &self.repr {
+            RationalRepr::Small(n, _) => n.to_string(),
+            RationalRepr::Big(value) => value.numer().to_string(),
+        }
     }
 
     #[must_use]
     pub fn denominator_string(&self) -> String {
-        self.0.denom().to_string()
+        match &self.repr {
+            RationalRepr::Small(_, d) => d.to_string(),
+            RationalRepr::Big(value) => value.denom().to_string(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn numerator_bigint(&self) -> BigInt {
+        match &self.repr {
+            RationalRepr::Small(n, _) => BigInt::from(*n),
+            RationalRepr::Big(value) => value.numer().clone(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn denominator_bigint(&self) -> BigInt {
+        match &self.repr {
+            RationalRepr::Small(_, d) => BigInt::from(*d),
+            RationalRepr::Big(value) => value.denom().clone(),
+        }
     }
 
     /// Convert an exact rational to the nearest finite binary64 value.
@@ -76,44 +186,160 @@ impl Rational {
     /// never calls it; numerical geometry may use it for topology searches.
     #[must_use]
     pub fn to_f64(&self) -> Option<f64> {
-        self.0.to_f64().filter(|value| value.is_finite())
-    }
-
-    #[must_use]
-    pub(crate) fn numerator(&self) -> &BigInt {
-        self.0.numer()
-    }
-
-    #[must_use]
-    pub(crate) fn denominator(&self) -> &BigInt {
-        self.0.denom()
+        const EXACT_F64_LIMIT: u64 = 1u64 << 53;
+        match &self.repr {
+            RationalRepr::Small(n, d) => {
+                if n.unsigned_abs() <= EXACT_F64_LIMIT && d.unsigned_abs() <= EXACT_F64_LIMIT {
+                    #[allow(clippy::cast_precision_loss)]
+                    let result = (*n as f64) / (*d as f64);
+                    result.is_finite().then_some(result)
+                } else {
+                    self.to_big_rational().to_f64().filter(|v| v.is_finite())
+                }
+            }
+            RationalRepr::Big(value) => value.to_f64().filter(|v| v.is_finite()),
+        }
     }
 
     #[must_use]
     pub fn add(&self, right: &Self) -> Self {
-        Self(&self.0 + &right.0)
+        if self.is_zero() {
+            return right.clone();
+        }
+        if right.is_zero() {
+            return self.clone();
+        }
+        if let (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) =
+            (&self.repr, &right.repr)
+        {
+            if *d1 == *d2 {
+                if let Some(num) = i128::from(*n1).checked_add(i128::from(*n2)) {
+                    return Self::from_i128_reduced(num, i128::from(*d1));
+                }
+            }
+            let a = i128::from(*n1) * i128::from(*d2);
+            let b = i128::from(*n2) * i128::from(*d1);
+            let den = i128::from(*d1) * i128::from(*d2);
+            if let Some(num) = a.checked_add(b) {
+                return Self::from_i128_reduced(num, den);
+            }
+        }
+        Self::from_big(self.to_big_rational() + right.to_big_rational())
     }
 
     #[must_use]
     pub fn subtract(&self, right: &Self) -> Self {
-        Self(&self.0 - &right.0)
+        if right.is_zero() {
+            return self.clone();
+        }
+        if self.is_zero() {
+            return right.negate();
+        }
+        if let (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) =
+            (&self.repr, &right.repr)
+        {
+            if *d1 == *d2 {
+                if let Some(num) = i128::from(*n1).checked_sub(i128::from(*n2)) {
+                    return Self::from_i128_reduced(num, i128::from(*d1));
+                }
+            }
+            let a = i128::from(*n1) * i128::from(*d2);
+            let b = i128::from(*n2) * i128::from(*d1);
+            let den = i128::from(*d1) * i128::from(*d2);
+            if let Some(num) = a.checked_sub(b) {
+                return Self::from_i128_reduced(num, den);
+            }
+        }
+        Self::from_big(self.to_big_rational() - right.to_big_rational())
     }
 
     #[must_use]
     pub fn multiply(&self, right: &Self) -> Self {
-        Self(&self.0 * &right.0)
+        if self.is_zero() || right.is_zero() {
+            return Self::zero();
+        }
+        if self.is_one() {
+            return right.clone();
+        }
+        if right.is_one() {
+            return self.clone();
+        }
+        if let (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) =
+            (&self.repr, &right.repr)
+        {
+            let num = i128::from(*n1) * i128::from(*n2);
+            let den = i128::from(*d1) * i128::from(*d2);
+            return Self::from_i128_reduced(num, den);
+        }
+        Self::from_big(self.to_big_rational() * right.to_big_rational())
     }
 
     pub fn divide(&self, right: &Self) -> ExactResult<Self> {
         if right.is_zero() {
             return fail("DivisionByZero", "division by zero rational");
         }
-        Ok(Self(&self.0 / &right.0))
+        if self.is_zero() {
+            return Ok(Self::zero());
+        }
+        if right.is_one() {
+            return Ok(self.clone());
+        }
+        if let (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) =
+            (&self.repr, &right.repr)
+        {
+            let num = i128::from(*n1) * i128::from(*d2);
+            let den = i128::from(*d1) * i128::from(*n2);
+            return Ok(Self::from_i128_reduced(num, den));
+        }
+        Ok(Self::from_big(
+            self.to_big_rational() / right.to_big_rational(),
+        ))
     }
 
     #[must_use]
     pub fn negate(&self) -> Self {
-        Self(-&self.0)
+        match &self.repr {
+            RationalRepr::Small(0, _) => Self::zero(),
+            RationalRepr::Small(n, d) => {
+                if let Some(neg) = n.checked_neg() {
+                    Self {
+                        repr: RationalRepr::Small(neg, *d),
+                    }
+                } else {
+                    Self::from_big(-self.to_big_rational())
+                }
+            }
+            RationalRepr::Big(value) => Self::from_big(-(**value).clone()),
+        }
+    }
+}
+
+impl PartialEq for Rational {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.repr, &other.repr) {
+            (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) => n1 == n2 && d1 == d2,
+            (RationalRepr::Big(a), RationalRepr::Big(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Rational {}
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (&self.repr, &other.repr) {
+            (RationalRepr::Small(n1, d1), RationalRepr::Small(n2, d2)) => {
+                (i128::from(*n1) * i128::from(*d2)).cmp(&(i128::from(*n2) * i128::from(*d1)))
+            }
+            _ => self.to_big_rational().cmp(&other.to_big_rational()),
+        }
     }
 }
 
@@ -217,7 +443,13 @@ pub fn polynomial_multiply(left: &[Rational], right: &[Rational]) -> Polynomial 
     }
     let mut result = vec![Rational::zero(); left.len() + right.len() - 1];
     for (left_index, left_value) in left.iter().enumerate() {
+        if left_value.is_zero() {
+            continue;
+        }
         for (right_index, right_value) in right.iter().enumerate() {
+            if right_value.is_zero() {
+                continue;
+            }
             let product = left_value.multiply(right_value);
             result[left_index + right_index] = result[left_index + right_index].add(&product);
         }
@@ -245,9 +477,13 @@ pub fn polynomial_div_rem(
         let shift = remainder_degree - divisor_degree;
         let factor = remainder[remainder_degree].divide(lead)?;
         quotient[shift] = quotient[shift].add(&factor);
-        let mut term = vec![Rational::zero(); shift];
-        term.extend(polynomial_scale(&factor, &normalized_divisor));
-        remainder = polynomial_subtract(&remainder, &term);
+        for (index, div_coeff) in normalized_divisor.iter().enumerate() {
+            if !div_coeff.is_zero() {
+                let term = factor.multiply(div_coeff);
+                remainder[shift + index] = remainder[shift + index].subtract(&term);
+            }
+        }
+        remainder = polynomial_normalize(remainder);
     }
     Ok(PolynomialDivision {
         quotient: polynomial_normalize(quotient),
@@ -434,6 +670,75 @@ pub struct CyclotomicContext {
     pub cyclotomic_polynomial: Polynomial,
 }
 
+struct CachedContextData {
+    context: Arc<CyclotomicContext>,
+    /// `conjugate_basis[k]` is the degree-length reduced polynomial of `zeta^(-k)`.
+    conjugate_basis: Arc<[Vec<Rational>]>,
+}
+
+fn context_cache() -> &'static Mutex<HashMap<usize, Arc<CachedContextData>>> {
+    static CACHE: OnceLock<Mutex<HashMap<usize, Arc<CachedContextData>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn build_cached_context_data(context: &Arc<CyclotomicContext>) -> ExactResult<Arc<CachedContextData>> {
+    if context.conductor < 1 {
+        return fail("InvalidRootOfUnity", "conductor must be positive");
+    }
+    let mut conjugate_basis = Vec::with_capacity(context.degree);
+    for index in 0..context.degree {
+        let exponent = (context.conductor - index % context.conductor) % context.conductor;
+        let basis_image = polynomial_power_mod(
+            &[Rational::zero(), Rational::one()],
+            exponent,
+            &context.cyclotomic_polynomial,
+        )?;
+        conjugate_basis.push(polynomial_pad(&basis_image, context.degree)?);
+    }
+    Ok(Arc::new(CachedContextData {
+        context: Arc::clone(context),
+        conjugate_basis: conjugate_basis.into(),
+    }))
+}
+
+fn cached_context_data(context: &Arc<CyclotomicContext>) -> ExactResult<Arc<CachedContextData>> {
+    if let Some(existing) = context_cache()
+        .lock()
+        .expect("context cache poisoned")
+        .get(&context.conductor)
+        .cloned()
+    {
+        if existing.context == *context {
+            return Ok(existing);
+        }
+    }
+    build_cached_context_data(context)
+}
+
+fn shared_zero_coeffs(degree: usize) -> Arc<[Rational]> {
+    static ZEROS: OnceLock<Mutex<HashMap<usize, Arc<[Rational]>>>> = OnceLock::new();
+    let map = ZEROS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("zero coeff cache poisoned");
+    Arc::clone(
+        guard
+            .entry(degree)
+            .or_insert_with(|| vec![Rational::zero(); degree].into()),
+    )
+}
+
+fn shared_one_coeffs(degree: usize) -> Arc<[Rational]> {
+    static ONES: OnceLock<Mutex<HashMap<usize, Arc<[Rational]>>>> = OnceLock::new();
+    let map = ONES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().expect("one coeff cache poisoned");
+    Arc::clone(guard.entry(degree).or_insert_with(|| {
+        let mut coeffs = vec![Rational::zero(); degree];
+        if !coeffs.is_empty() {
+            coeffs[0] = Rational::one();
+        }
+        coeffs.into()
+    }))
+}
+
 /// Port of `cqCreateContext` (the Mathematica cache is an optimization, not semantics).
 pub fn make_context(conductor: usize, max_degree: usize) -> ExactResult<Arc<CyclotomicContext>> {
     if conductor < 1 {
@@ -444,6 +749,20 @@ pub fn make_context(conductor: usize, max_degree: usize) -> ExactResult<Arc<Cycl
             "ConductorDegreeLimitExceeded",
             "maximum cyclotomic degree must be positive",
         );
+    }
+    if let Some(existing) = context_cache()
+        .lock()
+        .expect("context cache poisoned")
+        .get(&conductor)
+        .cloned()
+    {
+        if existing.context.degree > max_degree {
+            return fail(
+                "ConductorDegreeLimitExceeded",
+                "cyclotomic degree exceeds configured limit",
+            );
+        }
+        return Ok(Arc::clone(&existing.context));
     }
     let degree = euler_phi(conductor)?;
     if degree > max_degree {
@@ -456,39 +775,84 @@ pub fn make_context(conductor: usize, max_degree: usize) -> ExactResult<Arc<Cycl
     if modulus.len() != degree + 1 || modulus.last() != Some(&Rational::one()) {
         return fail("SingularPolynomialElement", "invalid cyclotomic polynomial");
     }
-    Ok(Arc::new(CyclotomicContext {
+    let ctx = Arc::new(CyclotomicContext {
         conductor,
         degree,
         cyclotomic_polynomial: modulus,
-    }))
+    });
+    let data = build_cached_context_data(&ctx)?;
+    context_cache()
+        .lock()
+        .expect("context cache poisoned")
+        .entry(conductor)
+        .or_insert(data);
+    Ok(ctx)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Element {
     context: Arc<CyclotomicContext>,
-    coefficients: Polynomial,
+    coefficients: Arc<[Rational]>,
 }
 
 impl Element {
+    pub(crate) fn from_reduced_slice(context: Arc<CyclotomicContext>, coeffs: Vec<Rational>) -> Self {
+        debug_assert_eq!(coeffs.len(), context.degree);
+        if coeffs.iter().all(Rational::is_zero) {
+            let zero_coeffs = shared_zero_coeffs(context.degree);
+            return Self {
+                context,
+                coefficients: zero_coeffs,
+            };
+        }
+        Self {
+            context,
+            coefficients: coeffs.into(),
+        }
+    }
+
     /// Port of `cqElementFromPolynomial`.
     pub fn from_polynomial(
         context: Arc<CyclotomicContext>,
         polynomial: &[Rational],
     ) -> ExactResult<Self> {
+        let modulus = &context.cyclotomic_polynomial;
+        let canonical_degree_modulus =
+            modulus.len() == context.degree + 1 && !modulus[context.degree].is_zero();
+        if polynomial.iter().all(Rational::is_zero) && canonical_degree_modulus {
+            return Ok(Self {
+                coefficients: shared_zero_coeffs(context.degree),
+                context,
+            });
+        }
+        if polynomial.len() <= context.degree && canonical_degree_modulus {
+            let mut coeffs = vec![Rational::zero(); context.degree];
+            coeffs[..polynomial.len()].clone_from_slice(polynomial);
+            return Ok(Self {
+                context,
+                coefficients: coeffs.into(),
+            });
+        }
         let reduced = polynomial_mod(polynomial, &context.cyclotomic_polynomial)?;
         let coefficients = polynomial_pad(&reduced, context.degree)?;
-        Ok(Self {
-            context,
-            coefficients,
-        })
+        Ok(Self::from_reduced_slice(context, coefficients))
     }
 
     pub fn zero(context: &Arc<CyclotomicContext>) -> ExactResult<Self> {
-        Self::from_polynomial(Arc::clone(context), &[Rational::zero()])
+        Ok(Self {
+            context: Arc::clone(context),
+            coefficients: shared_zero_coeffs(context.degree),
+        })
     }
 
     pub fn one(context: &Arc<CyclotomicContext>) -> ExactResult<Self> {
-        Self::from_polynomial(Arc::clone(context), &[Rational::one()])
+        if context.degree == 0 {
+            return fail("MalformedSerialization", "context degree is zero");
+        }
+        Ok(Self {
+            context: Arc::clone(context),
+            coefficients: shared_one_coeffs(context.degree),
+        })
     }
 
     /// Port of `cqRootOfUnityElement`.
@@ -511,6 +875,14 @@ impl Element {
         let reduced_power = power.rem_euclid(signed_order);
         let exponent = usize::try_from(reduced_power).expect("remainder is nonnegative")
             * (context.conductor / order);
+        if exponent < context.degree {
+            let mut coeffs = vec![Rational::zero(); context.degree];
+            coeffs[exponent] = Rational::one();
+            return Ok(Self {
+                context: Arc::clone(context),
+                coefficients: coeffs.into(),
+            });
+        }
         let polynomial = polynomial_power_mod(
             &[Rational::zero(), Rational::one()],
             exponent,
@@ -534,8 +906,13 @@ impl Element {
         self.coefficients.iter().all(Rational::is_zero)
     }
 
+    #[must_use]
+    pub(crate) fn is_rational(&self) -> bool {
+        self.coefficients.iter().skip(1).all(Rational::is_zero)
+    }
+
     fn check_pair(&self, right: &Self) -> ExactResult<()> {
-        if self.context != right.context {
+        if !Arc::ptr_eq(&self.context, &right.context) && self.context != right.context {
             return fail(
                 "ConductorMismatch",
                 "cyclotomic elements have different contexts",
@@ -546,41 +923,120 @@ impl Element {
 
     pub fn add(&self, right: &Self) -> ExactResult<Self> {
         self.check_pair(right)?;
-        Self::from_polynomial(
-            Arc::clone(&self.context),
-            &polynomial_add(&self.coefficients, &right.coefficients),
-        )
+        if self.is_zero() {
+            return Ok(right.clone());
+        }
+        if right.is_zero() {
+            return Ok(self.clone());
+        }
+        let coeffs: Vec<Rational> = self
+            .coefficients
+            .iter()
+            .zip(right.coefficients.iter())
+            .map(|(a, b)| a.add(b))
+            .collect();
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), coeffs))
     }
 
     pub fn negate(&self) -> ExactResult<Self> {
-        Self::from_polynomial(
-            Arc::clone(&self.context),
-            &polynomial_negate(&self.coefficients),
-        )
+        if self.is_zero() {
+            return Ok(self.clone());
+        }
+        let coeffs: Vec<Rational> = self.coefficients.iter().map(Rational::negate).collect();
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), coeffs))
     }
 
     pub fn subtract(&self, right: &Self) -> ExactResult<Self> {
-        self.add(&right.negate()?)
+        self.check_pair(right)?;
+        if right.is_zero() {
+            return Ok(self.clone());
+        }
+        if self.is_zero() {
+            return right.negate();
+        }
+        let coeffs: Vec<Rational> = self
+            .coefficients
+            .iter()
+            .zip(right.coefficients.iter())
+            .map(|(a, b)| a.subtract(b))
+            .collect();
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), coeffs))
     }
 
     pub fn scale(&self, scalar: &Rational) -> ExactResult<Self> {
-        Self::from_polynomial(
-            Arc::clone(&self.context),
-            &polynomial_scale(scalar, &self.coefficients),
-        )
+        if scalar.is_zero() || self.is_zero() {
+            return Self::zero(&self.context);
+        }
+        if scalar.is_one() {
+            return Ok(self.clone());
+        }
+        let coeffs: Vec<Rational> = self
+            .coefficients
+            .iter()
+            .map(|coefficient| scalar.multiply(coefficient))
+            .collect();
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), coeffs))
     }
 
     pub fn multiply(&self, right: &Self) -> ExactResult<Self> {
         self.check_pair(right)?;
-        Self::from_polynomial(
-            Arc::clone(&self.context),
-            &polynomial_multiply(&self.coefficients, &right.coefficients),
-        )
+        if self.is_zero() || right.is_zero() {
+            return Self::zero(&self.context);
+        }
+        if self.is_rational() {
+            return right.scale(&self.coefficients[0]);
+        }
+        if right.is_rational() {
+            return self.scale(&right.coefficients[0]);
+        }
+        let degree = self.context.degree;
+        let mut conv = vec![Rational::zero(); 2 * degree - 1];
+        for (i, a) in self.coefficients.iter().enumerate() {
+            if a.is_zero() {
+                continue;
+            }
+            for (j, b) in right.coefficients.iter().enumerate() {
+                if b.is_zero() {
+                    continue;
+                }
+                let prod = a.multiply(b);
+                conv[i + j] = conv[i + j].add(&prod);
+            }
+        }
+        let modulus = &self.context.cyclotomic_polynomial;
+        if modulus.len() != degree + 1 || !modulus[degree].is_one() {
+            let reduced = polynomial_mod(&conv, modulus)?;
+            let coefficients = polynomial_pad(&reduced, degree)?;
+            return Ok(Self::from_reduced_slice(
+                Arc::clone(&self.context),
+                coefficients,
+            ));
+        }
+        for exp in (degree..conv.len()).rev() {
+            if conv[exp].is_zero() {
+                continue;
+            }
+            let factor = conv[exp].clone();
+            let shift = exp - degree;
+            for k in 0..degree {
+                if !modulus[k].is_zero() {
+                    let term = factor.multiply(&modulus[k]);
+                    conv[shift + k] = conv[shift + k].subtract(&term);
+                }
+            }
+        }
+        conv.truncate(degree);
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), conv))
     }
 
     pub fn inverse(&self) -> ExactResult<Self> {
         if self.is_zero() {
             return fail("DivisionByZero", "cannot invert zero cyclotomic element");
+        }
+        if self.is_rational() {
+            let mut coeffs = vec![Rational::zero(); self.context.degree];
+            coeffs[0] = Rational::one().divide(&self.coefficients[0])?;
+            return Ok(Self::from_reduced_slice(Arc::clone(&self.context), coeffs));
         }
         let extended =
             polynomial_extended_gcd(&self.coefficients, &self.context.cyclotomic_polynomial)?;
@@ -619,22 +1075,24 @@ impl Element {
 
     /// Port of `cqElementConjugate`.
     pub fn conjugate(&self) -> ExactResult<Self> {
-        let mut result = Self::zero(&self.context)?;
+        if self.is_zero() || self.is_rational() {
+            return Ok(self.clone());
+        }
+        let cached = cached_context_data(&self.context)?;
+        let mut result = vec![Rational::zero(); self.context.degree];
         for (index, coefficient) in self.coefficients.iter().enumerate() {
             if coefficient.is_zero() {
                 continue;
             }
-            let exponent =
-                (self.context.conductor - index % self.context.conductor) % self.context.conductor;
-            let basis_image = polynomial_power_mod(
-                &[Rational::zero(), Rational::one()],
-                exponent,
-                &self.context.cyclotomic_polynomial,
-            )?;
-            let image = Self::from_polynomial(Arc::clone(&self.context), &basis_image)?;
-            result = result.add(&image.scale(coefficient)?)?;
+            let image = &cached.conjugate_basis[index];
+            for (slot, basis_coeff) in result.iter_mut().zip(image.iter()) {
+                if !basis_coeff.is_zero() {
+                    let prod = coefficient.multiply(basis_coeff);
+                    *slot = slot.add(&prod);
+                }
+            }
         }
-        Ok(result)
+        Ok(Self::from_reduced_slice(Arc::clone(&self.context), result))
     }
 }
 
@@ -650,6 +1108,15 @@ pub fn embed_element(
         return fail(
             "ConductorMismatch",
             "source conductor does not divide target conductor",
+        );
+    }
+    if element.is_zero() {
+        return Element::zero(target_context);
+    }
+    if element.is_rational() {
+        return Element::from_polynomial(
+            Arc::clone(target_context),
+            std::slice::from_ref(&element.coefficients[0]),
         );
     }
     let mut result = Element::zero(target_context)?;
