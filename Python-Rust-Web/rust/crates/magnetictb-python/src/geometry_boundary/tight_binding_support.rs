@@ -87,6 +87,7 @@ fn scalar_solved_result(
         local_dimensions: &vec![1; site_count],
         site_actions,
         representation_matrices: representation.representation_matrices(),
+        compact: false,
     })
 }
 
@@ -99,6 +100,7 @@ struct ParameterSpaceInput<'a> {
     local_dimensions: &'a [usize],
     site_actions: &'a [Vec<ExactMatrix>],
     representation_matrices: &'a [ExactMatrix],
+    compact: bool,
 }
 
 fn parameter_space_result(input: &ParameterSpaceInput<'_>) -> ExactResult<Value> {
@@ -134,12 +136,13 @@ fn parameter_space_result(input: &ParameterSpaceInput<'_>) -> ExactResult<Value>
             &coefficients,
             &gamma,
             &verification,
+            input.compact,
         ));
     }
     Ok(json!({
         "parameter_count": parameter_count,
         "representation_matrices": input.representation_matrices.iter()
-            .map(matrix_to_json).collect::<Vec<_>>(),
+            .map(|matrix| serialize_matrix(matrix, input.compact)).collect::<Vec<_>>(),
         "parameter_basis_solutions": parameter_solutions,
         "full_parameter_space_verified": full_parameter_space_verified
     }))
@@ -173,24 +176,25 @@ fn solution_to_json(
     coefficients: &[magnetictb_tight_binding::FourierCoefficient],
     gamma: &ExactMatrix,
     verification: &magnetictb_tight_binding::HamiltonianSymmetryVerification,
+    compact: bool,
 ) -> Value {
     json!({
         "parameter_index": selected,
         "representative_hoppings": solved.representative_hoppings().iter()
-            .map(matrix_to_json).collect::<Vec<_>>(),
+            .map(|matrix| serialize_matrix(matrix, compact)).collect::<Vec<_>>(),
         "terms": solved.terms().iter().map(|term| json!({
             "bond_index": term.bond_index(),
             "orbit_index": term.orbit_index(),
             "row_block": term.row_block(),
             "column_block": term.column_block(),
-            "displacement": vector_to_json(term.displacement()),
-            "matrix": matrix_to_json(term.matrix())
+            "displacement": serialize_vector(term.displacement(), compact),
+            "matrix": serialize_matrix(term.matrix(), compact)
         })).collect::<Vec<_>>(),
         "fourier_coefficients": coefficients.iter().map(|coefficient| json!({
-            "displacement": vector_to_json(coefficient.displacement()),
-            "matrix": matrix_to_json(coefficient.matrix())
+            "displacement": serialize_vector(coefficient.displacement(), compact),
+            "matrix": serialize_matrix(coefficient.matrix(), compact)
         })).collect::<Vec<_>>(),
-        "gamma_hamiltonian": matrix_to_json(gamma),
+        "gamma_hamiltonian": serialize_matrix(gamma, compact),
         "gamma_semilinear_by_operation": verification.gamma_semilinear_by_operation(),
         "gamma_unitary_commutator_by_operation":
             verification.gamma_unitary_commutator_by_operation(),
@@ -524,7 +528,7 @@ fn quadratic_from_element(value: &Element) -> ExactResult<QuadraticReal> {
 fn phase_coordinate_expression(value: &Value) -> ExactResult<Value> {
     if value
         .as_object()
-        .is_some_and(|record| record.contains_key("basis"))
+        .is_some_and(|record| record.contains_key("basis") || record.contains_key("q"))
     {
         return Ok(quadratic_expression(&quadratic_from_json(value)?));
     }

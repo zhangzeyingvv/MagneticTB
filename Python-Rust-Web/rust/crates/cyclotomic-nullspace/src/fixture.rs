@@ -3,6 +3,7 @@
 use crate::error::{ExactResult, fail};
 use crate::exact::{CyclotomicContext, Element, Polynomial, Rational, make_context};
 use crate::matrix::{CommonKernelResult, CompiledProblem, ExactMatrix, KernelResult};
+use crate::native_backend::try_vec_filled;
 use num_bigint::{BigInt, Sign};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -104,6 +105,47 @@ pub fn context_from_json(value: &Value, max_degree: usize) -> ExactResult<Arc<Cy
 
 pub fn element_from_json(context: &Arc<CyclotomicContext>, value: &Value) -> ExactResult<Element> {
     let object = object(value)?;
+    if let Some(sparse_terms) = object.get("e") {
+        if object.contains_key("coefficients") {
+            return fail(
+                "MalformedSerialization",
+                "element cannot contain both compact 'e' and canonical 'coefficients'",
+            );
+        }
+        let mut coeffs = vec![Rational::zero(); context.degree];
+        let mut seen = vec![false; context.degree];
+        for term in array(sparse_terms)? {
+            let parts = array(term)?;
+            if parts.len() != 3 {
+                return fail(
+                    "MalformedSerialization",
+                    "compact element term must be [power, numerator, denominator]",
+                );
+            }
+            let power = size_value(&parts[0], "power")?;
+            if power >= context.degree {
+                return fail(
+                    "MalformedSerialization",
+                    "compact element power exceeds context degree",
+                );
+            }
+            if seen[power] {
+                return fail(
+                    "MalformedSerialization",
+                    "compact element contains duplicate power",
+                );
+            }
+            seen[power] = true;
+            let num = parts[1].as_str().ok_or_else(|| {
+                crate::ExactError::new("MalformedSerialization", "numerator must be a string")
+            })?;
+            let den = parts[2].as_str().ok_or_else(|| {
+                crate::ExactError::new("MalformedSerialization", "denominator must be a string")
+            })?;
+            coeffs[power] = Rational::parse(num, den)?;
+        }
+        return Element::from_polynomial(Arc::clone(context), &coeffs);
+    }
     let coefficients = polynomial_from_json(required(object, "coefficients")?)?;
     if coefficients.len() != context.degree {
         return fail(
@@ -124,7 +166,7 @@ pub fn encoded_element_from_json(
         return Element::from_polynomial(Arc::clone(context), &[integer]);
     }
     let record = object(value)?;
-    if record.contains_key("coefficients") {
+    if record.contains_key("coefficients") || record.contains_key("e") {
         return element_from_json(context, value);
     }
     match string_field(record, "kind")? {
@@ -497,10 +539,77 @@ pub fn matrix_from_json(
     let object = object(value)?;
     let rows = size_field(object, "rows")?;
     let columns = size_field(object, "columns")?;
-    let entries_value = array(required(object, "entries")?)?;
     let expected = rows.checked_mul(columns).ok_or_else(|| {
         crate::ExactError::new("MalformedSerialization", "matrix shape overflows")
     })?;
+    if let Some(sparse_value) = object.get("sparse") {
+        if object.contains_key("entries") {
+            return fail(
+                "MalformedSerialization",
+                "matrix cannot contain both compact 'sparse' and canonical 'entries'",
+            );
+        }
+        let mut entries =
+            try_vec_filled(expected, Element::zero(context)?, "matrix shape overflows")?;
+        let mut seen_entry = try_vec_filled(expected, false, "matrix shape overflows")?;
+        for item in array(sparse_value)? {
+            let tuple = array(item)?;
+            if tuple.len() != 3 {
+                return fail(
+                    "MalformedSerialization",
+                    "sparse matrix entry must be [row, col, terms]",
+                );
+            }
+            let row = size_value(&tuple[0], "row")?;
+            let col = size_value(&tuple[1], "column")?;
+            if row >= rows || col >= columns {
+                return fail("DimensionMismatch", "sparse matrix index is out of range");
+            }
+            let linear = row * columns + col;
+            if seen_entry[linear] {
+                return fail(
+                    "MalformedSerialization",
+                    "sparse matrix contains duplicate (row, column) entry",
+                );
+            }
+            seen_entry[linear] = true;
+            let mut coeffs = vec![Rational::zero(); context.degree];
+            let mut seen_power = vec![false; context.degree];
+            for term in array(&tuple[2])? {
+                let parts = array(term)?;
+                if parts.len() != 3 {
+                    return fail(
+                        "MalformedSerialization",
+                        "sparse element term must be [power, numerator, denominator]",
+                    );
+                }
+                let power = size_value(&parts[0], "power")?;
+                if power >= context.degree {
+                    return fail(
+                        "MalformedSerialization",
+                        "sparse element power exceeds context degree",
+                    );
+                }
+                if seen_power[power] {
+                    return fail(
+                        "MalformedSerialization",
+                        "sparse element contains duplicate power",
+                    );
+                }
+                seen_power[power] = true;
+                let numerator = parts[1].as_str().ok_or_else(|| {
+                    crate::ExactError::new("MalformedSerialization", "numerator must be a string")
+                })?;
+                let denominator = parts[2].as_str().ok_or_else(|| {
+                    crate::ExactError::new("MalformedSerialization", "denominator must be a string")
+                })?;
+                coeffs[power] = Rational::parse(numerator, denominator)?;
+            }
+            entries[linear] = Element::from_polynomial(Arc::clone(context), &coeffs)?;
+        }
+        return ExactMatrix::new(Arc::clone(context), rows, columns, entries);
+    }
+    let entries_value = array(required(object, "entries")?)?;
     if entries_value.len() != expected {
         return fail(
             "MalformedSerialization",
@@ -577,6 +686,34 @@ pub fn matrix_to_json(matrix: &ExactMatrix) -> Value {
         "rows": matrix.rows(),
         "columns": matrix.columns(),
         "entries": matrix.entries().iter().map(element_to_json).collect::<Vec<_>>()
+    })
+}
+
+#[must_use]
+pub fn matrix_to_compact_json(matrix: &ExactMatrix) -> Value {
+    let mut sparse = Vec::new();
+    let cols = matrix.columns();
+    for (idx, entry) in matrix.entries().iter().enumerate() {
+        if entry.is_zero() {
+            continue;
+        }
+        let row = idx / cols;
+        let col = idx % cols;
+        let terms: Vec<Value> = entry
+            .coefficients()
+            .iter()
+            .enumerate()
+            .filter(|(_, coeff)| !coeff.is_zero())
+            .map(|(power, coeff)| {
+                json!([power, coeff.numerator_string(), coeff.denominator_string()])
+            })
+            .collect();
+        sparse.push(json!([row, col, terms]));
+    }
+    json!({
+        "rows": matrix.rows(),
+        "columns": matrix.columns(),
+        "sparse": sparse
     })
 }
 

@@ -34,6 +34,7 @@ from .linear_algebra import (
     _encode_cyclotomic_element,
     _encode_evaluation_scalar,
     _encode_phase_coordinate,
+    _expand_compact_json,
     _field_from_context,
     _freeze_json,
     _matrix_to_user,
@@ -235,7 +236,7 @@ class Hamiltonian:
     model_identity_sha256: str
     field: ExactField
     gauge: Mapping[str, Any]
-    _raw: Mapping[str, Any] = field(repr=False)
+    _raw: Mapping[str, Any] = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "shells", tuple(self.shells))
@@ -280,8 +281,8 @@ class Hamiltonian:
         try:
             raw = geometry(
                 "combine_symbolic_hamiltonians",
-                left=self.to_canonical_dict(),
-                right=other.to_canonical_dict(),
+                left=_thaw_json(self._raw),
+                right=_thaw_json(other._raw),
             )
         except ExactError as error:
             raise ModelError(error.tag, error.detail) from None
@@ -316,7 +317,7 @@ class Hamiltonian:
         try:
             evaluated = geometry(
                 "evaluate_symbolic_hamiltonian",
-                hamiltonian=self.to_canonical_dict(),
+                hamiltonian=_thaw_json(self._raw),
                 parameters=encoded_parameters,
                 momentum=encoded_momentum,
             )
@@ -378,7 +379,8 @@ class Hamiltonian:
     def to_canonical_dict(self) -> Dict[str, Any]:
         """Return the Rust-owned canonical Hamiltonian AST."""
 
-        return _thaw_json(self._raw)
+        degree = len(self.field.cyclotomic_polynomial) - 1
+        return _expand_compact_json(self._raw, degree)
 
 
 @dataclass(frozen=True)
@@ -388,7 +390,7 @@ class HamiltonianSpace:
     bonds: Tuple[BondRecord, ...]
     basis: Tuple[HamiltonianBasisTerm, ...]
     covariance_verified: bool
-    _raw: Mapping[str, Any] = field(repr=False)
+    _raw: Mapping[str, Any] = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_raw", _freeze_json(self._raw))
@@ -462,7 +464,8 @@ class HamiltonianSpace:
     def to_canonical_dict(self) -> Dict[str, Any]:
         """Return the advanced Rust binding payload for reproducibility."""
 
-        return _thaw_json(self._raw)
+        degree = int(self._raw["field_context"]["degree"])
+        return _expand_compact_json(self._raw, degree)
 
 
 def _encode_symbolic_matrix_entries(

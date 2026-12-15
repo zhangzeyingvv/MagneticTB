@@ -19,6 +19,7 @@ from .linear_algebra import (
     _encode_cyclotomic_element,
     _encode_exact,
     _encode_lattpar,
+    _expand_compact_json,
     _field_from_context,
     _freeze_json,
     _matrix,

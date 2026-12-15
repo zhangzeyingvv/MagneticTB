@@ -301,7 +301,7 @@ def _compile_data_prepared_model(
         )
     trace = _ordered(trace_entries)
     payload = catalog.compile_model_input_closures(
-        field_spec._context(), compiler_input, trace
+        field_spec._context(), compiler_input, trace, compact_matrices=True
     )
     results = payload.get("shell_results")
     if not isinstance(results, list) or len(results) != initial_bond_shells:
@@ -325,6 +325,7 @@ def _compile_all_shells(
         "compile_model_input_closures",
         context=field_spec._context(),
         compiler_input=compiler_input,
+        compact_matrices=True,
     )
     results = payload.get("shell_results")
     if not isinstance(results, list) or len(results) != shell_count:

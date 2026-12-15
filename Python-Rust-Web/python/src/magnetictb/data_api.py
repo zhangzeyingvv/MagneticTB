@@ -423,22 +423,23 @@ class DataCatalog:
         hermitian: bool = True,
         kernel_method: str = "SparseIncremental",
         validation_level: str = "Basic",
+        compact_matrices: bool = False,
     ) -> Dict[str, Any]:
         """Compile Data, raw init input, and the exact Hamiltonian entirely in Rust."""
 
-        payload = json.dumps(
-            {
-                "operation": "compile_data_model_input_closure",
-                "context": context,
-                "compiler_input": compiler_input,
-                "data_trace": data_trace,
-                "target_shell": target_shell,
-                "hermitian": hermitian,
-                "kernel_method": kernel_method,
-                "validation_level": validation_level,
-            },
-            separators=(",", ":"),
-        )
+        request: Dict[str, Any] = {
+            "operation": "compile_data_model_input_closure",
+            "context": context,
+            "compiler_input": compiler_input,
+            "data_trace": data_trace,
+            "target_shell": target_shell,
+            "hermitian": hermitian,
+            "kernel_method": kernel_method,
+            "validation_level": validation_level,
+        }
+        if compact_matrices:
+            request["compact_matrices"] = True
+        payload = json.dumps(request, separators=(",", ":"))
         return self._decode(
             _translate_core_error(self._inner.compile_directed_bond_orbits_json, payload)
         )
@@ -448,18 +449,20 @@ class DataCatalog:
         context: Dict[str, Any],
         compiler_input: Dict[str, Any],
         data_trace: Dict[str, Any],
+        *,
+        compact_matrices: bool = False,
     ) -> Dict[str, Any]:
         """Compile every prepared shell while sharing the Rust model state."""
 
-        payload = json.dumps(
-            {
-                "operation": "compile_data_model_input_closures",
-                "context": context,
-                "compiler_input": compiler_input,
-                "data_trace": data_trace,
-            },
-            separators=(",", ":"),
-        )
+        request: Dict[str, Any] = {
+            "operation": "compile_data_model_input_closures",
+            "context": context,
+            "compiler_input": compiler_input,
+            "data_trace": data_trace,
+        }
+        if compact_matrices:
+            request["compact_matrices"] = True
+        payload = json.dumps(request, separators=(",", ":"))
         return self._decode(
             _translate_core_error(self._inner.compile_directed_bond_orbits_json, payload)
         )

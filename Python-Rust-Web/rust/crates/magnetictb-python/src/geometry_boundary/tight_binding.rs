@@ -259,7 +259,12 @@ fn propagate_hamiltonian_options(
     source: &serde_json::Map<String, Value>,
     target: &mut serde_json::Map<String, Value>,
 ) {
-    for key in ["hermitian", "kernel_method", "validation_level"] {
+    for key in [
+        "hermitian",
+        "kernel_method",
+        "validation_level",
+        "compact_matrices",
+    ] {
         if let Some(value) = source.get(key) {
             target.insert(key.to_owned(), value.clone());
         }
@@ -276,6 +281,7 @@ fn hamiltonian_gauge() -> Value {
     })
 }
 
+#[cfg(test)]
 fn model_identity_payload(
     context: &Arc<CyclotomicContext>,
     result: &serde_json::Map<String, Value>,
@@ -299,11 +305,162 @@ fn model_identity_payload(
     }))
 }
 
+#[cfg(test)]
 fn canonical_sha256(value: &Value) -> ExactResult<String> {
     let bytes = serde_json::to_vec(value)
         .map_err(|error| malformed(format!("cannot canonicalize model identity: {error}")))?;
     let mut output = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
+        write!(&mut output, "{byte:02x}")
+            .map_err(|error| malformed(format!("cannot encode model identity hash: {error}")))?;
+    }
+    Ok(output)
+}
+
+#[allow(clippy::too_many_lines)]
+fn streaming_model_identity_sha256(
+    context: &Arc<CyclotomicContext>,
+    common: &serde_json::Map<String, Value>,
+    representation_matrices: &[ExactMatrix],
+) -> ExactResult<String> {
+    use serde::ser::{SerializeMap, SerializeSeq};
+
+    struct Sha256Writer(Sha256);
+    impl std::io::Write for Sha256Writer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct CanonRational<'a>(&'a Rational);
+    impl serde::Serialize for CanonRational<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            let mut map = s.serialize_map(Some(2))?;
+            map.serialize_entry("denominator", &self.0.denominator_string())?;
+            map.serialize_entry("numerator", &self.0.numerator_string())?;
+            map.end()
+        }
+    }
+
+    struct CanonElement<'a>(&'a Element);
+    impl serde::Serialize for CanonElement<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            struct Coeffs<'a>(&'a [Rational]);
+            impl serde::Serialize for Coeffs<'_> {
+                fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    let mut seq = s.serialize_seq(Some(self.0.len()))?;
+                    for c in self.0 {
+                        seq.serialize_element(&CanonRational(c))?;
+                    }
+                    seq.end()
+                }
+            }
+            let mut map = s.serialize_map(Some(1))?;
+            map.serialize_entry("coefficients", &Coeffs(self.0.coefficients()))?;
+            map.end()
+        }
+    }
+
+    struct CanonMatrix<'a>(&'a ExactMatrix);
+    impl serde::Serialize for CanonMatrix<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            struct Entries<'a>(&'a [Element]);
+            impl serde::Serialize for Entries<'_> {
+                fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    let mut seq = s.serialize_seq(Some(self.0.len()))?;
+                    for e in self.0 {
+                        seq.serialize_element(&CanonElement(e))?;
+                    }
+                    seq.end()
+                }
+            }
+            let mut map = s.serialize_map(Some(3))?;
+            map.serialize_entry("columns", &self.0.columns())?;
+            map.serialize_entry("entries", &Entries(self.0.entries()))?;
+            map.serialize_entry("rows", &self.0.rows())?;
+            map.end()
+        }
+    }
+
+    struct CanonMatrices<'a>(&'a [ExactMatrix]);
+    impl serde::Serialize for CanonMatrices<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            let mut seq = s.serialize_seq(Some(self.0.len()))?;
+            for m in self.0 {
+                seq.serialize_element(&CanonMatrix(m))?;
+            }
+            seq.end()
+        }
+    }
+
+    struct CanonPayload<'a> {
+        antiunitary_flags: &'a Value,
+        cell_translations: &'a Value,
+        field_context: Value,
+        gauge: Value,
+        image_site_indices: &'a Value,
+        lattice: &'a Value,
+        local_dimensions: &'a Value,
+        multiplication_table: &'a Value,
+        operation_labels: &'a Value,
+        orbital_layout: &'a Value,
+        representation_matrices: &'a [ExactMatrix],
+        site_dimensions: &'a Value,
+        spatial_actions: &'a Value,
+        spin_rotations: &'a Value,
+    }
+
+    impl serde::Serialize for CanonPayload<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            // Exact alphabetical key order matching serde_json::Map (BTreeMap).
+            let mut map = s.serialize_map(Some(15))?;
+            map.serialize_entry("antiunitary_flags", self.antiunitary_flags)?;
+            map.serialize_entry("cell_translations", self.cell_translations)?;
+            map.serialize_entry("field_context", &self.field_context)?;
+            map.serialize_entry("gauge", &self.gauge)?;
+            map.serialize_entry("image_site_indices", self.image_site_indices)?;
+            map.serialize_entry("lattice", self.lattice)?;
+            map.serialize_entry("local_dimensions", self.local_dimensions)?;
+            map.serialize_entry("multiplication_table", self.multiplication_table)?;
+            map.serialize_entry("operation_labels", self.operation_labels)?;
+            map.serialize_entry("orbital_layout", self.orbital_layout)?;
+            map.serialize_entry(
+                "representation_matrices",
+                &CanonMatrices(self.representation_matrices),
+            )?;
+            map.serialize_entry("schema", "magnetictb.model_identity.v1")?;
+            map.serialize_entry("site_dimensions", self.site_dimensions)?;
+            map.serialize_entry("spatial_actions", self.spatial_actions)?;
+            map.serialize_entry("spin_rotations", self.spin_rotations)?;
+            map.end()
+        }
+    }
+
+    let payload = CanonPayload {
+        antiunitary_flags: required(common, "antiunitary_flags")?,
+        cell_translations: required(common, "cell_translations")?,
+        field_context: context_to_json(context),
+        gauge: hamiltonian_gauge(),
+        image_site_indices: required(common, "image_site_indices")?,
+        lattice: required(common, "model_lattice")?,
+        local_dimensions: required(common, "local_dimensions")?,
+        multiplication_table: required(common, "multiplication_table")?,
+        operation_labels: required(common, "operation_labels")?,
+        orbital_layout: required(common, "orbital_layout")?,
+        representation_matrices,
+        site_dimensions: required(common, "site_dimensions")?,
+        spatial_actions: required(common, "spatial_actions")?,
+        spin_rotations: required(common, "spin_rotations")?,
+    };
+    let mut writer = Sha256Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, &payload)
+        .map_err(|error| malformed(format!("cannot canonicalize model identity: {error}")))?;
+    let mut output = String::with_capacity(64);
+    for byte in writer.0.finalize() {
         write!(&mut output, "{byte:02x}")
             .map_err(|error| malformed(format!("cannot encode model identity hash: {error}")))?;
     }
@@ -323,13 +480,91 @@ fn hamiltonian_matrix_entries(
             let coefficient = object(coefficient)?;
             let displacement = required(coefficient, "displacement")?.clone();
             let numerical_displacement = coefficient.get("numerical_displacement").cloned();
-            let matrix = matrix_from_json(context, required(coefficient, "matrix")?)?;
-            if matrix.rows() != dimension || matrix.columns() != dimension {
+            let raw_matrix = object(required(coefficient, "matrix")?)?;
+            let rows = size_field(raw_matrix, "rows")?;
+            let columns = size_field(raw_matrix, "columns")?;
+            if rows != dimension || columns != dimension {
                 return Err(ExactError::new(
                     "IncompatibleHamiltonian",
                     "a Fourier coefficient matrix has the wrong Hamiltonian shape",
                 ));
             }
+            if let Some(sparse_value) = raw_matrix.get("sparse") {
+                if raw_matrix.contains_key("entries") {
+                    return Err(malformed(
+                        "Fourier coefficient matrix cannot contain both 'sparse' and 'entries'",
+                    ));
+                }
+                let mut seen_entries = std::collections::HashSet::new();
+                for item in array(sparse_value)? {
+                    let tuple = array(item)?;
+                    if tuple.len() != 3 {
+                        return Err(malformed("sparse matrix entry must be [row, col, terms]"));
+                    }
+                    let row = cyclotomic_nullspace::fixture::size_value(&tuple[0], "row")?;
+                    let column = cyclotomic_nullspace::fixture::size_value(&tuple[1], "column")?;
+                    if row >= dimension || column >= dimension {
+                        return Err(ExactError::new(
+                            "IncompatibleHamiltonian",
+                            "sparse Fourier coefficient entry index is out of range",
+                        ));
+                    }
+                    if !seen_entries.insert((row, column)) {
+                        return Err(malformed(
+                            "sparse Fourier coefficient matrix contains duplicate (row, column)",
+                        ));
+                    }
+                    let mut seen_power = vec![false; context.degree];
+                    let mut normalized_terms = Vec::new();
+                    for term in array(&tuple[2])? {
+                        let parts = array(term)?;
+                        if parts.len() != 3 {
+                            return Err(malformed(
+                                "sparse element term must be [power, numerator, denominator]",
+                            ));
+                        }
+                        let power = cyclotomic_nullspace::fixture::size_value(&parts[0], "power")?;
+                        if power >= context.degree {
+                            return Err(malformed("sparse element power exceeds context degree"));
+                        }
+                        if seen_power[power] {
+                            return Err(malformed("sparse element contains duplicate power"));
+                        }
+                        seen_power[power] = true;
+                        let num = parts[1]
+                            .as_str()
+                            .ok_or_else(|| malformed("numerator must be a string"))?;
+                        let den = parts[2]
+                            .as_str()
+                            .ok_or_else(|| malformed("denominator must be a string"))?;
+                        let rational = Rational::parse(num, den)?;
+                        if !rational.is_zero() {
+                            normalized_terms.push(json!([
+                                power,
+                                rational.numerator_string(),
+                                rational.denominator_string()
+                            ]));
+                        }
+                    }
+                    if normalized_terms.is_empty() {
+                        continue;
+                    }
+                    let mut contribution = json!({
+                        "parameter": parameter,
+                        "displacement": displacement,
+                        "coefficient": {"e": normalized_terms}
+                    });
+                    if let Some(numerical) = &numerical_displacement {
+                        contribution
+                            .as_object_mut()
+                            .expect("Hamiltonian contribution is an object")
+                            .insert("numerical_displacement".to_owned(), numerical.clone());
+                    }
+                    entries[row][column].push(contribution);
+                }
+                continue;
+            }
+            let matrix = matrix_from_json(context, required(coefficient, "matrix")?)?;
             for (row, row_entries) in entries.iter_mut().enumerate() {
                 for (column, cell) in row_entries.iter_mut().enumerate() {
                     let value = matrix.entry(row, column)?;
@@ -363,6 +598,7 @@ fn symbolic_hamiltonian_from_result(
     context: &Arc<CyclotomicContext>,
     result: &serde_json::Map<String, Value>,
     shell: usize,
+    precomputed_identity_sha256: Option<&str>,
 ) -> ExactResult<Value> {
     let site_dimensions: Vec<usize> =
         from_value(required(result, "site_dimensions")?, "site_dimensions")?;
@@ -415,8 +651,15 @@ fn symbolic_hamiltonian_from_result(
             }))
         })
         .collect::<ExactResult<Vec<_>>>()?;
-    let identity_payload = model_identity_payload(context, result)?;
-    let identity_sha256 = canonical_sha256(&identity_payload)?;
+    let identity_sha256 = if let Some(sha) = precomputed_identity_sha256 {
+        sha.to_owned()
+    } else {
+        let representation_matrices = array(required(result, "representation_matrices")?)?
+            .iter()
+            .map(|item| matrix_from_json(context, item))
+            .collect::<ExactResult<Vec<_>>>()?;
+        streaming_model_identity_sha256(context, result, &representation_matrices)?
+    };
     let matrix_entries = hamiltonian_matrix_entries(context, dimension, &terms)?;
     Ok(json!({
         "schema": "magnetictb.symbolic_hamiltonian.v1",
@@ -550,8 +793,12 @@ fn unconstrained_symbolic_hamiltonian(
             }
         }
     }
-    let identity_payload = model_identity_payload(&context, result)?;
-    let identity_sha256 = canonical_sha256(&identity_payload)?;
+    let representation_matrices = array(required(result, "representation_matrices")?)?
+        .iter()
+        .map(|item| matrix_from_json(&context, item))
+        .collect::<ExactResult<Vec<_>>>()?;
+    let identity_sha256 =
+        streaming_model_identity_sha256(&context, result, &representation_matrices)?;
     let matrix_entries = hamiltonian_matrix_entries(&context, dimension, &terms)?;
     Ok(json!({
         "schema": "magnetictb.symbolic_hamiltonian.v1",
@@ -1354,4 +1601,43 @@ fn evaluate_symbolic_expression_matrices(
         )?);
     }
     Ok(json!({"matrices": matrices}))
+}
+
+#[cfg(test)]
+mod streaming_hash_tests {
+    use super::*;
+    use cyclotomic_nullspace::make_context;
+
+    #[test]
+    fn streaming_identity_sha256_matches_canonical_json_sha256() {
+        let context = make_context(8, 8).expect("ctx8");
+        let z8 = Element::root_of_unity(&context, 8, 1).expect("z8");
+        let zero = Element::zero(&context).expect("0");
+        let rep = ExactMatrix::new(
+            Arc::clone(&context),
+            2,
+            2,
+            vec![z8.clone(), zero.clone(), zero, z8.conjugate().expect("conj")],
+        )
+        .expect("rep");
+        let common_val = json!({
+            "model_lattice": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            "multiplication_table": [[0]],
+            "antiunitary_flags": [false],
+            "operation_labels": ["E\"quote\\slash"],
+            "spatial_actions": [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]],
+            "spin_rotations": [],
+            "image_site_indices": [[0]],
+            "cell_translations": [[[0, 0, 0]]],
+            "local_dimensions": [2],
+            "site_dimensions": [2],
+            "orbital_layout": [{"site": 0, "orbitals": ["s", "p"]}],
+            "representation_matrices": [matrix_to_json(&rep)],
+        });
+        let common = object(&common_val).expect("object");
+        let streamed = streaming_model_identity_sha256(&context, common, &[rep]).expect("streamed");
+        let payload = model_identity_payload(&context, common).expect("payload");
+        let expected = canonical_sha256(&payload).expect("canonical");
+        assert_eq!(streamed, expected);
+    }
 }

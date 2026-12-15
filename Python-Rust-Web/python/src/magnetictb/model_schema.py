@@ -44,6 +44,7 @@ from .model_dependencies import (
     _encode_cyclotomic_element,
     _encode_exact,
     _encode_symbolic_matrix_entries,
+    _expand_compact_json,
     _field_from_context,
     _freeze_json,
     _parameter_name,
@@ -98,6 +99,7 @@ class PreparedModel:
     _shell_results: Tuple[Mapping[str, Any], ...] = field(repr=False)
     _basis_labels: Tuple[Tuple[str, ...], ...] = field(repr=False)
     _model_identity_payload: Mapping[str, Any] = field(repr=False)
+    _expanded_identity_payload: Optional[Mapping[str, Any]] = field(repr=False)
     _generator_display_records: Tuple[Tuple[str, bool], ...] = field(repr=False)
     _compilation_recipe: Optional[_CompilationRecipe] = field(repr=False)
     _mode_cache: Dict[Tuple[int, bool, str, str], Mapping[str, Any]] = field(repr=False)
@@ -134,6 +136,7 @@ class PreparedModel:
         object.__setattr__(self, "_basis_labels", frozen_labels)
         object.__setattr__(self, "_compilation_recipe", compilation_recipe)
         object.__setattr__(self, "_mode_cache", {})
+        object.__setattr__(self, "_expanded_identity_payload", None)
         object.__setattr__(self, "_evaluated_shell_modes", set())
         object.__setattr__(self, "_mode_cache_lock", RLock())
         first = frozen_results[0]
@@ -267,7 +270,16 @@ class PreparedModel:
     def model_identity_payload(self) -> Mapping[str, Any]:
         """Return the immutable payload audited by the Rust identity hash."""
 
-        return self._model_identity_payload
+        if self._expanded_identity_payload is None:
+            with self._mode_cache_lock:
+                if self._expanded_identity_payload is None:
+                    degree = len(self._field.cyclotomic_polynomial) - 1
+                    expanded = _freeze_json(
+                        _expand_compact_json(self._model_identity_payload, degree)
+                    )
+                    object.__setattr__(self, "_expanded_identity_payload", expanded)
+        assert self._expanded_identity_payload is not None
+        return self._expanded_identity_payload
 
     def symmetry_operation(
         self, number: int
@@ -297,7 +309,8 @@ class PreparedModel:
                 "ShellNotPrepared",
                 f"shell {shell} was not prepared; available shells are 1..{len(self._shell_results)}",
             )
-        return _thaw_json(self._shell_results[shell - 1])
+        degree = len(self._field.cyclotomic_polynomial) - 1
+        return _expand_compact_json(self._shell_results[shell - 1], degree)
 
     def _stable_session_view(self) -> Mapping[str, Any]:
         """Return the immutable Python view of the stable 2.0.10 Association."""
@@ -748,6 +761,7 @@ class PreparedModel:
                         hermitian=hermitian,
                         kernel_method=kernel_method,
                         validation_level=validation_level,
+                        compact_matrices=True,
                     )
                 else:
                     if recipe.data_trace is None:
@@ -760,6 +774,7 @@ class PreparedModel:
                         hermitian=hermitian,
                         kernel_method=kernel_method,
                         validation_level=validation_level,
+                        compact_matrices=True,
                     )
             except ExactError as error:
                 raise ModelError(error.tag, error.detail) from None
