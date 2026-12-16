@@ -88,7 +88,7 @@ Generators: [('"6z"', 'F'), ('"2x"', 'F'), ('"-1"', 'F'), ('"1"', 'T')]
           <div class="content-grid">
             <article class="card panel">
               <h3><span class="locale-zh">调用与返回类型</span><span class="locale-en">Call and return type</span></h3>
-              <p class="signature">symham(shell, *, hermitian=True, cartesian_coordinates=False, validation_level="Basic", kernel_method="Iterative")</p>
+              <p class="signature">symham(shell, *, hermitian=True, cartesian_coordinates=False, validation_level="Basic", kernel_method="SparseIncremental")</p>
               <p><code>list[list[HamiltonianExpression]]</code></p>
             </article>
             <article class="card panel">
@@ -106,7 +106,7 @@ print(onsite)</pre></div>
                 <tr><td><code>Hermitian</code></td><td><code>True</code></td><td><code>True / False</code></td></tr>
                 <tr><td><code>CartesianCoordinates</code></td><td><code>False</code></td><td><span class="locale-zh"><code>False</code> 保持 stable 的分数倒空间动量语义；<code>True</code> 将相位精确改写为 Cartesian <code>kx</code>、<code>ky</code>、<code>kz</code>。</span><span class="locale-en"><code>False</code> keeps the stable fractional-reciprocal momentum convention; <code>True</code> exactly rewrites phases in Cartesian <code>kx</code>, <code>ky</code>, and <code>kz</code>.</span></td></tr>
                 <tr><td><code>ValidationLevel</code></td><td><code>"Basic"</code></td><td><code>"None" / "Basic" / "Full"</code></td></tr>
-                <tr><td><code>KernelMethod</code></td><td><code>"Iterative"</code></td><td><span class="locale-zh"><code>"Iterative" / "Stacked" / "Cyclotomic"</code>；三者都是 Rust 分圆域精确内核中的约束求解路径，不是不同数域，也没有浮点后端。</span><span class="locale-en"><code>"Iterative" / "Stacked" / "Cyclotomic"</code>; all three are constraint-solving routes within the Rust exact cyclotomic core, not different coefficient fields, and none is a floating-point backend.</span></td></tr>
+                <tr><td><code>KernelMethod</code></td><td><code>"SparseIncremental"</code></td><td><span class="locale-zh"><code>"SparseIncremental" / "Iterative" / "Stacked" / "Cyclotomic"</code>；四者都是 Rust 分圆域精确内核中的约束求解路径，不是不同数域，也没有浮点后端。</span><span class="locale-en"><code>"SparseIncremental" / "Iterative" / "Stacked" / "Cyclotomic"</code>; all four are constraint-solving routes within the Rust exact cyclotomic core, not different coefficient fields, and none is a floating-point backend.</span></td></tr>
               </tbody></table></div>
               <div class="callout warning"><span class="locale-zh">普通 Python <code>list</code> 的 <code>+</code> 是行拼接。组合多个 shell 时使用 <code>hamiltonian_object(1) + hamiltonian_object(2)</code>，再调用 <code>to_list()</code>。</span><span class="locale-en">Python list <code>+</code> concatenates rows. Combine shells with <code>hamiltonian_object(1) + hamiltonian_object(2)</code>, then call <code>to_list()</code>.</span></div>
             </article>

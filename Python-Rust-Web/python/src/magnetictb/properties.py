@@ -438,7 +438,7 @@ def hoppingData(
     rules: Mapping[str, Any] | Sequence[tuple[str, Any]],
     *,
     Hermitian: bool = True,
-    KernelMethod: str = "Iterative",
+    KernelMethod: str = "SparseIncremental",
     ValidationLevel: str = "Basic",
 ) -> dict[str, Any]:
     """Return the stable numeric real-space cache for solved session shells."""

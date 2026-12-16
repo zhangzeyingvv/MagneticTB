@@ -12,7 +12,7 @@ class SolvedShellRequest(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
     hermitian: bool = True
     validation_level: Literal["None", "Basic", "Full"] = "Basic"
-    kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative"
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental"
 
 
 class BlochRequest(SolvedShellRequest):

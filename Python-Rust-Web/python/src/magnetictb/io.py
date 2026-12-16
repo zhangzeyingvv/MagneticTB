@@ -369,7 +369,7 @@ def hop(
     rules: Mapping[str, Any] | Sequence[tuple[str, Any]],
     *,
     Hermitian: bool = True,
-    KernelMethod: str = "Iterative",
+    KernelMethod: str = "SparseIncremental",
     ValidationLevel: str = "Basic",
     hrExport: Any = None,
     RealDigits: int = 12,
