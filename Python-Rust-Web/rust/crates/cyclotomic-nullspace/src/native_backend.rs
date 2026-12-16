@@ -11,6 +11,23 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const INVERSE_CACHE_MAXIMUM_ENTRIES: usize = 4096;
+const ADAPTIVE_INITIAL_DENSE_ROWS: usize = 20;
+const ADAPTIVE_MINIMUM_DENSE_ROWS: usize = 8;
+const ADAPTIVE_MAXIMUM_DENSE_ROWS: usize = 40;
+const ADAPTIVE_MAXIMUM_BLOCK_ROWS: usize = 40;
+
+pub(crate) fn try_vec_with_capacity<T>(len: usize, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)
+        .map_err(|_| crate::ExactError::new("MalformedSerialization", detail))?;
+    Ok(vec)
+}
+
+pub(crate) fn try_vec_filled<T: Clone>(len: usize, value: T, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = try_vec_with_capacity(len, detail)?;
+    vec.resize(len, value);
+    Ok(vec)
+}
 
 pub(crate) type Coefficient = Vec<Rational>;
 pub(crate) type SparseRow<S> = Vec<(usize, S)>;
@@ -85,6 +102,18 @@ pub(crate) struct RawCommonKernelResult<S> {
     pub rank: usize,
     pub nullity: usize,
     pub exact_residual_verified: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CoefficientWorkPlan {
+    pub public_context: Arc<CyclotomicContext>,
+    pub field_context: Arc<CoefficientFieldContext>,
+    pub coordinate_dimension: usize,
+    pub raw_constraints: Vec<CoefficientRawMatrix>,
+    pub lift_matrix: Vec<Rational>,
+    pub lift_rows: usize,
+    pub lift_columns: usize,
+    pub method: String,
 }
 
 trait RawDomain {
@@ -341,11 +370,26 @@ impl RawDomain for CoefficientDomain {
     }
 }
 
+fn raw_identity<D: RawDomain>(domain: &D, dimension: usize) -> ExactResult<RawMatrix<D::Scalar>> {
+    let count = dimension.checked_mul(dimension).ok_or_else(|| {
+        crate::ExactError::new("MalformedSerialization", "identity shape overflows")
+    })?;
+    let mut data = try_vec_filled(count, domain.zero(), "identity shape overflows")?;
+    let one = domain.one();
+    for index in 0..dimension {
+        data[index * dimension + index] = one.clone();
+    }
+    RawMatrix::new(dimension, dimension, data)
+}
+
 fn raw_transpose<D: RawDomain>(
     _domain: &D,
     matrix: &RawMatrix<D::Scalar>,
 ) -> ExactResult<RawMatrix<D::Scalar>> {
-    let mut data = Vec::with_capacity(matrix.data.len());
+    if matrix.rows == 0 || matrix.columns == 0 {
+        return RawMatrix::new(matrix.columns, matrix.rows, Vec::new());
+    }
+    let mut data = try_vec_with_capacity(matrix.data.len(), "raw transpose shape overflows")?;
     for column in 0..matrix.columns {
         for row in 0..matrix.rows {
             data.push(matrix.at(row, column).clone());
@@ -368,7 +412,7 @@ fn raw_multiply<D: RawDomain>(
     let count = left.rows.checked_mul(right.columns).ok_or_else(|| {
         crate::ExactError::new("MalformedSerialization", "raw product shape overflows")
     })?;
-    let mut data = vec![domain.zero(); count];
+    let mut data = try_vec_filled(count, domain.zero(), "raw product shape overflows")?;
     if count == 0 || left.columns == 0 {
         return RawMatrix::new(left.rows, right.columns, data);
     }
@@ -409,12 +453,14 @@ struct SparseWorkspace<S> {
 }
 
 impl<S: Clone> SparseWorkspace<S> {
-    fn new(columns: usize, zero: S) -> Self {
-        Self {
-            values: vec![zero; columns],
-            present: vec![false; columns],
+    fn new(columns: usize, zero: S) -> ExactResult<Self> {
+        let values = try_vec_filled(columns, zero, "sparse workspace dimension overflows")?;
+        let present = try_vec_filled(columns, false, "sparse workspace dimension overflows")?;
+        Ok(Self {
+            values,
+            present,
             heap: BinaryHeap::new(),
-        }
+        })
     }
 
     fn insert_row<D: RawDomain<Scalar = S>>(
@@ -532,8 +578,9 @@ fn sparse_rank_from_blocks<D: RawDomain>(
     columns: usize,
     blocks: &[Vec<SparseRow<D::Scalar>>],
 ) -> ExactResult<usize> {
-    let mut pivots: Vec<Option<SparseRow<D::Scalar>>> = vec![None; columns];
-    let mut workspace = SparseWorkspace::new(columns, domain.zero());
+    let mut pivots: Vec<Option<SparseRow<D::Scalar>>> =
+        try_vec_filled(columns, None, "sparse pivot table dimension overflows")?;
+    let mut workspace = SparseWorkspace::new(columns, domain.zero())?;
     let mut rank = 0usize;
     for block in blocks {
         if rank == columns {
@@ -559,10 +606,15 @@ fn sparse_rref_from_blocks<D: RawDomain>(
     columns: usize,
     blocks: &[Vec<SparseRow<D::Scalar>>],
 ) -> ExactResult<(SparseRrefDecomposition<D::Scalar>, Vec<usize>)> {
-    let mut pivots: Vec<Option<SparseRow<D::Scalar>>> = vec![None; columns];
-    let mut workspace = SparseWorkspace::new(columns, domain.zero());
+    let mut pivots: Vec<Option<SparseRow<D::Scalar>>> =
+        try_vec_filled(columns, None, "sparse pivot table dimension overflows")?;
+    let mut workspace = SparseWorkspace::new(columns, domain.zero())?;
     let mut rank = 0usize;
-    let mut iteration_nullities = Vec::with_capacity(blocks.len() + 1);
+    let history_len = blocks.len().checked_add(1).ok_or_else(|| {
+        crate::ExactError::new("MalformedSerialization", "block history length overflows")
+    })?;
+    let mut iteration_nullities =
+        try_vec_with_capacity(history_len, "block history length overflows")?;
     iteration_nullities.push(columns);
     for block in blocks {
         if rank < columns {
@@ -581,8 +633,10 @@ fn sparse_rref_from_blocks<D: RawDomain>(
         iteration_nullities.push(columns - rank);
     }
     workspace.back_substitute(domain, &mut pivots)?;
-    let mut pivot_columns = Vec::with_capacity(rank);
-    let mut free_columns = Vec::with_capacity(columns - rank);
+    let mut pivot_columns =
+        try_vec_with_capacity(rank, "sparse pivot column list overflows")?;
+    let mut free_columns =
+        try_vec_with_capacity(columns - rank, "sparse free column list overflows")?;
     for (col, slot) in pivots.iter().enumerate() {
         if slot.is_some() {
             pivot_columns.push(col);
@@ -609,11 +663,11 @@ fn build_basis_from_sparse_rref<D: RawDomain>(
     let count = columns.checked_mul(nullity).ok_or_else(|| {
         crate::ExactError::new("MalformedSerialization", "basis matrix shape overflows")
     })?;
-    let mut data = vec![domain.zero(); count];
+    let mut data = try_vec_filled(count, domain.zero(), "basis matrix shape overflows")?;
     if nullity == 0 {
         return RawMatrix::new(columns, 0, data);
     }
-    let mut free_index = vec![usize::MAX; columns];
+    let mut free_index = try_vec_filled(columns, usize::MAX, "basis matrix shape overflows")?;
     for (k, &fcol) in decomp.free_columns.iter().enumerate() {
         free_index[fcol] = k;
         data[fcol * nullity + k] = domain.one();
@@ -638,18 +692,20 @@ fn verify_sparse_residual<D: RawDomain>(
     if nullity == 0 {
         return Ok(true);
     }
-    let basis_rows: Vec<Vec<(usize, &D::Scalar)>> = (0..basis.rows)
-        .map(|row| {
+    let mut basis_rows: Vec<Vec<(usize, &D::Scalar)>> =
+        try_vec_with_capacity(basis.rows, "basis row index overflows")?;
+    for row in 0..basis.rows {
+        basis_rows.push(
             (0..nullity)
                 .filter_map(|k| {
                     let val = basis.at(row, k);
                     (!domain.is_zero(val)).then_some((k, val))
                 })
-                .collect()
-        })
-        .collect();
-    let mut accum = vec![domain.zero(); nullity];
-    let mut touched_flag = vec![false; nullity];
+                .collect(),
+        );
+    }
+    let mut accum = try_vec_filled(nullity, domain.zero(), "residual buffer overflows")?;
+    let mut touched_flag = try_vec_filled(nullity, false, "residual buffer overflows")?;
     let mut touched = Vec::new();
     for block in blocks {
         for row in block {
@@ -681,22 +737,30 @@ fn verify_sparse_residual<D: RawDomain>(
     Ok(true)
 }
 
-fn extract_sparse_rows<D: RawDomain>(
+fn raw_zero_q<D: RawDomain>(domain: &D, matrix: &RawMatrix<D::Scalar>) -> bool {
+    matrix.data.iter().all(|value| domain.is_zero(value))
+}
+
+fn prepared_unique_rows<D: RawDomain>(
     domain: &D,
     matrix: &RawMatrix<D::Scalar>,
-) -> Vec<SparseRow<D::Scalar>> {
+    sort_by_sparsity: bool,
+) -> Vec<Vec<D::Scalar>> {
+    if matrix.rows == 0 || matrix.columns == 0 {
+        return Vec::new();
+    }
     let mut rows = Vec::new();
-    for r in 0..matrix.rows {
-        let mut sparse = Vec::new();
-        for c in 0..matrix.columns {
-            let val = matrix.at(r, c);
-            if !domain.is_zero(val) {
-                sparse.push((c, val.clone()));
-            }
+    for row in 0..matrix.rows {
+        let current: Vec<D::Scalar> = (0..matrix.columns)
+            .map(|column| matrix.at(row, column).clone())
+            .collect();
+        if current.iter().all(|value| domain.is_zero(value)) || rows.contains(&current) {
+            continue;
         }
-        if !sparse.is_empty() {
-            rows.push(sparse);
-        }
+        rows.push(current);
+    }
+    if sort_by_sparsity {
+        rows.sort_by_key(|row| row.iter().filter(|value| !domain.is_zero(value)).count());
     }
     rows
 }
@@ -704,25 +768,76 @@ fn extract_sparse_rows<D: RawDomain>(
 fn raw_rref<D: RawDomain>(
     domain: &mut D,
     matrix: &RawMatrix<D::Scalar>,
+    prepared_rows: bool,
 ) -> ExactResult<RawRrefResult<D::Scalar>> {
-    let sparse_rows = extract_sparse_rows(domain, matrix);
-    let (decomp, _) = sparse_rref_from_blocks(domain, matrix.columns, &[sparse_rows])?;
-    let rank = decomp.pivot_columns.len();
-    let nullity = decomp.free_columns.len();
-    let mut data = vec![domain.zero(); matrix.rows * matrix.columns];
-    for (row_idx, &pcol) in decomp.pivot_columns.iter().enumerate() {
-        if let Some(pivot_row) = &decomp.pivots[pcol] {
-            let offset = row_idx * matrix.columns;
-            for (c, val) in pivot_row {
-                data[offset + *c] = val.clone();
+    let total_entries = matrix.rows.checked_mul(matrix.columns).ok_or_else(|| {
+        crate::ExactError::new("MalformedSerialization", "rref matrix shape overflows")
+    })?;
+    let mut free_columns =
+        try_vec_with_capacity(matrix.columns, "rref column dimension overflows")?;
+    let mut data = try_vec_with_capacity(total_entries, "rref matrix shape overflows")?;
+    let mut rows: Vec<Vec<D::Scalar>> = if matrix.rows == 0 || matrix.columns == 0 {
+        Vec::new()
+    } else if prepared_rows {
+        (0..matrix.rows)
+            .map(|row| {
+                (0..matrix.columns)
+                    .map(|column| matrix.at(row, column).clone())
+                    .collect()
+            })
+            .collect()
+    } else {
+        prepared_unique_rows(domain, matrix, false)
+    };
+    let mut pivot_row = 0usize;
+    let mut pivot_columns = Vec::new();
+    for column in 0..matrix.columns {
+        if pivot_row >= rows.len() {
+            break;
+        }
+        let Some(found_row) =
+            (pivot_row..rows.len()).find(|&candidate| !domain.is_zero(&rows[candidate][column]))
+        else {
+            continue;
+        };
+        rows.swap(pivot_row, found_row);
+        let inverse = domain.inverse(&rows[pivot_row][column].clone())?;
+        for value in rows[pivot_row].iter_mut().skip(column) {
+            *value = domain.multiply(&value.clone(), &inverse)?;
+        }
+        rows[pivot_row][column] = domain.one();
+        let pivot_values = rows[pivot_row].clone();
+        for (candidate, candidate_values) in rows.iter_mut().enumerate() {
+            if candidate == pivot_row {
+                continue;
             }
+            let factor = candidate_values[column].clone();
+            if domain.is_zero(&factor) {
+                continue;
+            }
+            for (current, value) in candidate_values.iter_mut().enumerate().skip(column) {
+                *value =
+                    domain.subtract_product(&value.clone(), &factor, &pivot_values[current])?;
+            }
+            candidate_values[column] = domain.zero();
+        }
+        pivot_columns.push(column);
+        pivot_row += 1;
+    }
+    for column in 0..matrix.columns {
+        if !pivot_columns.contains(&column) {
+            free_columns.push(column);
         }
     }
+    data.extend(rows.into_iter().flatten());
+    data.resize(total_entries, domain.zero());
     let reduced = RawMatrix::new(matrix.rows, matrix.columns, data)?;
+    let rank = pivot_columns.len();
+    let nullity = free_columns.len();
     Ok(RawRrefResult {
         reduced,
-        pivot_columns: decomp.pivot_columns,
-        free_columns: decomp.free_columns,
+        pivot_columns,
+        free_columns,
         rank,
         nullity,
     })
@@ -732,40 +847,151 @@ fn raw_null_space<D: RawDomain>(
     domain: &mut D,
     matrix: &RawMatrix<D::Scalar>,
     verify_residual: bool,
+    prepared_rows: bool,
 ) -> ExactResult<RawKernelResult<D::Scalar>> {
-    let sparse_rows = extract_sparse_rows(domain, matrix);
-    let (decomp, _) =
-        sparse_rref_from_blocks(domain, matrix.columns, std::slice::from_ref(&sparse_rows))?;
-    let rank = decomp.pivot_columns.len();
-    let nullity = decomp.free_columns.len();
-    let mut reduced_data = vec![domain.zero(); matrix.rows * matrix.columns];
-    for (row_idx, &pcol) in decomp.pivot_columns.iter().enumerate() {
-        if let Some(pivot_row) = &decomp.pivots[pcol] {
-            let offset = row_idx * matrix.columns;
-            for (c, val) in pivot_row {
-                reduced_data[offset + *c] = val.clone();
-            }
+    let rref = raw_rref(domain, matrix, prepared_rows)?;
+    let nullspace_entries = rref
+        .free_columns
+        .len()
+        .checked_mul(matrix.columns)
+        .ok_or_else(|| {
+            crate::ExactError::new("MalformedSerialization", "nullspace matrix shape overflows")
+        })?;
+    let mut row_data =
+        try_vec_with_capacity(nullspace_entries, "nullspace matrix shape overflows")?;
+    for &free_column in &rref.free_columns {
+        let mut vector =
+            try_vec_filled(matrix.columns, domain.zero(), "nullspace vector overflows")?;
+        vector[free_column] = domain.one();
+        for (pivot_index, &pivot_column) in rref.pivot_columns.iter().enumerate() {
+            vector[pivot_column] = domain.negate(rref.reduced.at(pivot_index, free_column));
+        }
+        row_data.extend(vector);
+    }
+    let nullspace_rows = RawMatrix::new(rref.free_columns.len(), matrix.columns, row_data)?;
+    let basis_matrix = raw_transpose(domain, &nullspace_rows)?;
+    if verify_residual {
+        let residual = raw_multiply(domain, matrix, &basis_matrix)?;
+        if !raw_zero_q(domain, &residual) {
+            return fail(
+                "ResidualVerificationFailed",
+                "raw null-space residual is nonzero",
+            );
         }
     }
-    let reduced = RawMatrix::new(matrix.rows, matrix.columns, reduced_data)?;
-    let basis_matrix = build_basis_from_sparse_rref(domain, matrix.columns, &decomp)?;
-    let nullspace_rows = raw_transpose(domain, &basis_matrix)?;
-    if verify_residual && !verify_sparse_residual(domain, &[sparse_rows], &basis_matrix)? {
-        return fail(
-            "ResidualVerificationFailed",
-            "raw null-space residual is nonzero",
-        );
-    }
     Ok(RawKernelResult {
-        rref: RawRrefResult {
-            reduced,
-            pivot_columns: decomp.pivot_columns,
-            free_columns: decomp.free_columns,
-            rank,
-            nullity,
-        },
+        rref,
         nullspace_rows,
         basis_matrix,
+    })
+}
+
+fn adaptive_next_dense_rows(current: usize, rank_gain: usize, potential_rank_gain: usize) -> usize {
+    if potential_rank_gain == 0 {
+        current
+    } else if rank_gain == 0 {
+        ADAPTIVE_MAXIMUM_DENSE_ROWS.min(2 * current)
+    } else if 3 * rank_gain >= 2 * potential_rank_gain {
+        ADAPTIVE_MINIMUM_DENSE_ROWS.max(3 * current / 4)
+    } else if 4 * rank_gain <= potential_rank_gain {
+        ADAPTIVE_MAXIMUM_DENSE_ROWS.min((3 * current).div_ceil(2))
+    } else {
+        current
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn raw_common_kernel<D: RawDomain>(
+    domain: &mut D,
+    coordinate_dimension: usize,
+    constraints: &[RawMatrix<D::Scalar>],
+) -> ExactResult<RawCommonKernelResult<D::Scalar>> {
+    let mut basis = raw_identity(domain, coordinate_dimension)?;
+    let mut iteration_nullities = vec![coordinate_dimension];
+    let mut identity_basis = true;
+    for constraint in constraints {
+        if constraint.columns != coordinate_dimension {
+            return fail("DimensionMismatch", "raw constraint column count differs");
+        }
+        if basis.columns == 0 {
+            iteration_nullities.push(0);
+            continue;
+        }
+        let rows = prepared_unique_rows(domain, constraint, true);
+        let mut row_start = 0usize;
+        let mut target_dense_rows = ADAPTIVE_INITIAL_DENSE_ROWS;
+        while row_start < rows.len() && basis.columns > 0 {
+            let previous_columns = basis.columns;
+            let remaining = rows.len() - row_start;
+            let dimension_limit =
+                ADAPTIVE_MINIMUM_DENSE_ROWS.max(previous_columns.saturating_mul(2));
+            let max_rows = ADAPTIVE_MAXIMUM_BLOCK_ROWS
+                .min(dimension_limit)
+                .min(remaining);
+            let effective_dense_rows = target_dense_rows.min(dimension_limit);
+            let target_weight = effective_dense_rows
+                .saturating_mul(constraint.columns.max(1))
+                .max(1);
+            let mut row_count = 0usize;
+            let mut nonzero_weight = 0usize;
+            let mut block_data = Vec::new();
+            while row_count < max_rows && (row_count == 0 || nonzero_weight < target_weight) {
+                let row = &rows[row_start + row_count];
+                nonzero_weight += row.iter().filter(|value| !domain.is_zero(value)).count();
+                block_data.extend(row.iter().cloned());
+                row_count += 1;
+            }
+            let block = RawMatrix::new(row_count, constraint.columns, block_data)?;
+            let restricted = if identity_basis {
+                block
+            } else {
+                raw_multiply(domain, &block, &basis)?
+            };
+            let mut rank_gain = 0usize;
+            if !raw_zero_q(domain, &restricted) {
+                let kernel = raw_null_space(domain, &restricted, false, true)?;
+                let updated = if identity_basis {
+                    kernel.basis_matrix
+                } else {
+                    raw_multiply(domain, &basis, &kernel.basis_matrix)?
+                };
+                if updated.columns > previous_columns {
+                    return fail(
+                        "ResidualVerificationFailed",
+                        "common-kernel nullity increased",
+                    );
+                }
+                rank_gain = previous_columns - updated.columns;
+                basis = updated;
+                if rank_gain > 0 {
+                    identity_basis = false;
+                }
+            }
+            target_dense_rows = adaptive_next_dense_rows(
+                target_dense_rows,
+                rank_gain,
+                row_count.min(previous_columns),
+            );
+            row_start += row_count;
+        }
+        iteration_nullities.push(basis.columns);
+    }
+    for constraint in constraints {
+        let residual = raw_multiply(domain, constraint, &basis)?;
+        if !raw_zero_q(domain, &residual) {
+            return fail(
+                "ResidualVerificationFailed",
+                "raw common-kernel residual is nonzero",
+            );
+        }
+    }
+    let nullity = basis.columns;
+    Ok(RawCommonKernelResult {
+        basis_matrix: basis,
+        iteration_nullities,
+        rank: coordinate_dimension - nullity,
+        nullity,
+        exact_residual_verified: true,
     })
 }
 
@@ -889,27 +1115,46 @@ pub(crate) fn rational_raw_multiply(
 pub(crate) fn rational_raw_rref(
     matrix: &RationalRawMatrix,
 ) -> ExactResult<RawRrefResult<Rational>> {
-    raw_rref(&mut RationalDomain, matrix)
+    raw_rref(&mut RationalDomain, matrix, false)
 }
 
 pub(crate) fn coefficient_raw_rref(
     context: Arc<CoefficientFieldContext>,
     matrix: &CoefficientRawMatrix,
 ) -> ExactResult<RawRrefResult<Coefficient>> {
-    raw_rref(&mut CoefficientDomain::new(context), matrix)
+    raw_rref(&mut CoefficientDomain::new(context), matrix, false)
 }
 
 pub(crate) fn rational_raw_null_space(
     matrix: &RationalRawMatrix,
 ) -> ExactResult<RawKernelResult<Rational>> {
-    raw_null_space(&mut RationalDomain, matrix, true)
+    raw_null_space(&mut RationalDomain, matrix, true, false)
 }
 
 pub(crate) fn coefficient_raw_null_space(
     context: Arc<CoefficientFieldContext>,
     matrix: &CoefficientRawMatrix,
 ) -> ExactResult<RawKernelResult<Coefficient>> {
-    raw_null_space(&mut CoefficientDomain::new(context), matrix, true)
+    raw_null_space(&mut CoefficientDomain::new(context), matrix, true, false)
+}
+
+pub(crate) fn rational_raw_common_kernel(
+    coordinate_dimension: usize,
+    constraints: &[RationalRawMatrix],
+) -> ExactResult<RawCommonKernelResult<Rational>> {
+    raw_common_kernel(&mut RationalDomain, coordinate_dimension, constraints)
+}
+
+pub(crate) fn coefficient_raw_common_kernel(
+    coordinate_dimension: usize,
+    constraints: &[CoefficientRawMatrix],
+    context: Arc<CoefficientFieldContext>,
+) -> ExactResult<RawCommonKernelResult<Coefficient>> {
+    raw_common_kernel(
+        &mut CoefficientDomain::new(context),
+        coordinate_dimension,
+        constraints,
+    )
 }
 
 fn rational_matrix_multiply(
@@ -963,6 +1208,7 @@ fn real_coordinate_system(
     let selection = raw_rref(
         &mut RationalDomain,
         &RawMatrix::new(real_degree, full_degree, transposed)?,
+        false,
     )?;
     if selection.rank != real_degree {
         return fail(
@@ -984,6 +1230,7 @@ fn real_coordinate_system(
     let inverse_rref = raw_rref(
         &mut RationalDomain,
         &RawMatrix::new(real_degree, 2 * real_degree, augmented)?,
+        false,
     )?;
     if inverse_rref.rank != real_degree {
         return fail(
@@ -1181,6 +1428,85 @@ fn lift_real_value(descriptor: &RealSubfieldDescriptor, value: &[Rational]) -> C
         value,
         1,
     )
+}
+
+pub(crate) fn coefficient_work_plan(
+    full_context: &Arc<CyclotomicContext>,
+    coordinate_dimension: usize,
+    full_constraints: &[CoefficientRawMatrix],
+) -> ExactResult<CoefficientWorkPlan> {
+    let full_field = coefficient_field_from_cyclotomic(full_context);
+    let lift_count = full_context
+        .degree
+        .checked_mul(full_context.degree)
+        .ok_or_else(|| {
+            crate::ExactError::new("MalformedSerialization", "work-plan lift matrix overflows")
+        })?;
+    let mut lift_matrix =
+        try_vec_filled(lift_count, Rational::zero(), "work-plan lift matrix overflows")?;
+    for index in 0..full_context.degree {
+        lift_matrix[index * full_context.degree + index] = Rational::one();
+    }
+    let mut plan = CoefficientWorkPlan {
+        public_context: Arc::clone(full_context),
+        field_context: full_field,
+        coordinate_dimension,
+        raw_constraints: full_constraints.to_vec(),
+        lift_matrix,
+        lift_rows: full_context.degree,
+        lift_columns: full_context.degree,
+        method: "iterative".to_owned(),
+    };
+    let Some(descriptor) = real_subfield_descriptor(full_context)? else {
+        return Ok(plan);
+    };
+    let mut projected_constraints = Vec::with_capacity(full_constraints.len());
+    for matrix in full_constraints {
+        let mut data = Vec::with_capacity(matrix.data.len());
+        for value in &matrix.data {
+            let Some(projected) = project_real_value(&descriptor, value) else {
+                return Ok(plan);
+            };
+            data.push(projected);
+        }
+        projected_constraints.push(RawMatrix::new(matrix.rows, matrix.columns, data)?);
+    }
+    plan.field_context = descriptor.real_context;
+    plan.raw_constraints = projected_constraints;
+    plan.lift_matrix = descriptor.embedding;
+    plan.lift_rows = descriptor.full_degree;
+    plan.lift_columns = descriptor.real_degree;
+    "iterative_real_subfield".clone_into(&mut plan.method);
+    Ok(plan)
+}
+
+pub(crate) fn coefficient_work_plan_lift_basis(
+    plan: &CoefficientWorkPlan,
+    basis: &CoefficientRawMatrix,
+) -> ExactResult<CoefficientRawMatrix> {
+    if plan.lift_rows != plan.public_context.degree {
+        return fail(
+            "MalformedSerialization",
+            "work-plan lift rows differ from public field degree",
+        );
+    }
+    if plan.lift_rows == plan.lift_columns {
+        return Ok(basis.clone());
+    }
+    let data = basis
+        .data
+        .iter()
+        .map(|value| {
+            rational_matrix_multiply(
+                &plan.lift_matrix,
+                plan.lift_rows,
+                plan.lift_columns,
+                value,
+                1,
+            )
+        })
+        .collect();
+    RawMatrix::new(basis.rows, basis.columns, data)
 }
 
 #[allow(clippy::too_many_lines)]

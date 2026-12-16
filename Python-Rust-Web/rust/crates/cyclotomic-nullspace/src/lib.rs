@@ -20,8 +20,9 @@ pub use matrix::{
 #[cfg(test)]
 mod tests {
     use super::{
-        CyclotomicContext, Element, ExactMatrix, Rational, common_kernel_sparse,
-        cyclotomic_polynomial, make_context, multiply, sparse_rank,
+        CompiledProblem, CyclotomicContext, Element, ExactMatrix, Rational, common_kernel,
+        common_kernel_sparse, cyclotomic_polynomial, make_context, multiply, null_space, rref,
+        sparse_rank,
     };
     use std::sync::Arc;
 
@@ -338,5 +339,39 @@ mod tests {
             .expect("full rank"),
             2
         );
+    }
+
+    #[test]
+    fn oversized_dimensions_return_error_without_panicking() {
+        let context = make_context(24, 24).expect("context");
+        let rational = make_context(1, 1).expect("Q");
+        let half_max = (usize::MAX / 2) + 1;
+
+        for ctx in [&context, &rational] {
+            assert!(ExactMatrix::zero(ctx, 1, usize::MAX).is_err());
+            assert!(ExactMatrix::zero(ctx, half_max, 2).is_err());
+            assert!(ExactMatrix::identity(ctx, usize::MAX).is_err());
+            assert!(ExactMatrix::identity(ctx, 1usize << 31).is_err());
+
+            assert!(common_kernel_sparse(ctx, usize::MAX, &[]).is_err());
+            assert!(common_kernel_sparse(ctx, half_max, &[]).is_err());
+            assert!(sparse_rank(ctx, usize::MAX, &[]).is_err());
+            assert!(sparse_rank(ctx, half_max, &[]).is_err());
+
+            let dense_problem = CompiledProblem {
+                context: Arc::clone(ctx),
+                coordinate_dimension: usize::MAX,
+                constraints: Vec::new(),
+            };
+            assert!(common_kernel(&dense_problem).is_err());
+
+            let empty_wide = ExactMatrix::zero(ctx, 0, usize::MAX).expect("0 x MAX");
+            assert!(rref(&empty_wide).is_err());
+            assert!(null_space(&empty_wide).is_err());
+            let empty_tall = empty_wide.transpose().expect("MAX x 0");
+            assert_eq!((empty_tall.rows(), empty_tall.columns()), (usize::MAX, 0));
+            assert_eq!(rref(&empty_tall).expect("rref MAX x 0").rank, 0);
+            assert_eq!(null_space(&empty_tall).expect("null_space MAX x 0").nullity, 0);
+        }
     }
 }

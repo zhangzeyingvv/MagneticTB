@@ -1,4 +1,6 @@
-use crate::matrix::{conjugate_transpose, real_and_imaginary_parts, scale, subtract};
+use crate::matrix::{
+    conjugate_transpose, real_and_imaginary_parts, scale, subtract, try_vec_filled,
+};
 use cyclotomic_nullspace::{Element, ExactError, ExactMatrix, ExactResult, multiply, rref};
 use std::sync::Arc;
 
@@ -124,7 +126,10 @@ pub fn real_coordinates_to_matrix(
     columns: usize,
 ) -> ExactResult<ExactMatrix> {
     let entry_count = checked_entry_count(rows, columns)?;
-    if coordinates.len() != 2 * entry_count {
+    let expected_coordinates = entry_count
+        .checked_mul(2)
+        .ok_or_else(|| dimension_error("real coordinate dimension overflows"))?;
+    if coordinates.len() != expected_coordinates {
         return Err(dimension_error(
             "real coordinate count does not match matrix dimensions",
         ));
@@ -326,10 +331,19 @@ pub fn dagger_coordinate_matrix(
     columns: usize,
 ) -> ExactResult<ExactMatrix> {
     let entry_count = checked_entry_count(rows, columns)?;
-    let mut entries = vec![Element::zero(context)?; 4 * entry_count * entry_count];
+    let dimension = entry_count
+        .checked_mul(2)
+        .ok_or_else(|| dimension_error("dagger coordinate dimension overflows"))?;
+    let count = dimension
+        .checked_mul(dimension)
+        .ok_or_else(|| dimension_error("dagger coordinate matrix size overflows"))?;
+    let mut entries = try_vec_filled(
+        count,
+        Element::zero(context)?,
+        "dagger coordinate matrix size overflows",
+    )?;
     let one = Element::one(context)?;
     let minus_one = one.negate()?;
-    let dimension = 2 * entry_count;
     for row in 0..rows {
         for column in 0..columns {
             let source = row * columns + column;

@@ -3,10 +3,12 @@
 use crate::error::{ExactResult, fail};
 use crate::exact::{CyclotomicContext, Element};
 use crate::native_backend::{
-    coefficient_field_from_cyclotomic, coefficient_raw_from_exact, coefficient_raw_null_space,
-    coefficient_raw_rref, coefficient_raw_to_exact, rational_raw_from_exact,
-    rational_raw_multiply, rational_raw_null_space, rational_raw_rref, rational_raw_to_exact,
-    sparse_exact_common_kernel, sparse_exact_rank,
+    coefficient_field_from_cyclotomic, coefficient_raw_common_kernel, coefficient_raw_from_exact,
+    coefficient_raw_null_space, coefficient_raw_rref, coefficient_raw_to_exact,
+    coefficient_work_plan, coefficient_work_plan_lift_basis, rational_raw_common_kernel,
+    rational_raw_from_exact, rational_raw_multiply, rational_raw_null_space, rational_raw_rref,
+    rational_raw_to_exact, sparse_exact_common_kernel, sparse_exact_rank, try_vec_filled,
+    try_vec_with_capacity,
 };
 use std::sync::Arc;
 
@@ -59,19 +61,16 @@ impl ExactMatrix {
         let count = rows.checked_mul(columns).ok_or_else(|| {
             crate::ExactError::new("MalformedSerialization", "matrix shape overflows")
         })?;
-        Self::new(
-            Arc::clone(context),
-            rows,
-            columns,
-            vec![Element::zero(context)?; count],
-        )
+        let entries = try_vec_filled(count, Element::zero(context)?, "matrix shape overflows")?;
+        Self::new(Arc::clone(context), rows, columns, entries)
     }
 
     pub fn identity(context: &Arc<CyclotomicContext>, dimension: usize) -> ExactResult<Self> {
         let count = dimension.checked_mul(dimension).ok_or_else(|| {
             crate::ExactError::new("MalformedSerialization", "matrix shape overflows")
         })?;
-        let mut entries = vec![Element::zero(context)?; count];
+        let mut entries =
+            try_vec_filled(count, Element::zero(context)?, "matrix shape overflows")?;
         let one = Element::one(context)?;
         for index in 0..dimension {
             entries[index * dimension + index] = one.clone();
@@ -117,7 +116,11 @@ impl ExactMatrix {
 
     /// Port of `cqMatrixTranspose`, preserving explicit zero-dimensional shapes.
     pub fn transpose(&self) -> ExactResult<Self> {
-        let mut entries = Vec::with_capacity(self.entries.len());
+        if self.rows == 0 || self.columns == 0 {
+            return Self::new(Arc::clone(&self.context), self.columns, self.rows, Vec::new());
+        }
+        let mut entries =
+            try_vec_with_capacity(self.entries.len(), "matrix transpose shape overflows")?;
         for column in 0..self.columns {
             for row in 0..self.rows {
                 entries.push(self.entries[row * self.columns + column].clone());
@@ -165,7 +168,7 @@ pub fn multiply(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMat
         })
         .collect();
     let zero = Element::zero(&left.context)?;
-    let mut entries = vec![zero; count];
+    let mut entries = try_vec_filled(count, zero, "matrix product shape overflows")?;
     for row in 0..left.rows {
         let left_offset = row * left.columns;
         let out_offset = row * right.columns;
@@ -217,7 +220,8 @@ pub fn vertical_stack(
                 crate::ExactError::new("MalformedSerialization", "stacked matrix size overflows")
             })?;
     }
-    let mut entries = Vec::with_capacity(total_entries);
+    let mut entries =
+        try_vec_with_capacity(total_entries, "stacked matrix size overflows")?;
     for matrix in matrices {
         entries.extend(matrix.entries.iter().cloned());
     }
@@ -350,24 +354,23 @@ fn validate_sparse_blocks(
     Ok(())
 }
 
-/// Compute the exact canonical common kernel directly from sparse constraint blocks
-/// without allocating dense `coordinate_dimension x coordinate_dimension` matrices.
-pub fn common_kernel_sparse(
-    context: &Arc<CyclotomicContext>,
+fn common_kernel_finalize(
     coordinate_dimension: usize,
-    blocks: &[Vec<SparseExactRow>],
+    block_count: usize,
+    basis_matrix: ExactMatrix,
+    iteration_nullities: Vec<usize>,
+    rank: usize,
+    nullity: usize,
+    exact_residual_verified: bool,
 ) -> ExactResult<CommonKernelResult> {
-    validate_sparse_blocks(context, coordinate_dimension, blocks)?;
-    let (basis_matrix, iteration_nullities, rank, nullity, exact_residual_verified) =
-        sparse_exact_common_kernel(context, coordinate_dimension, blocks)?;
     let monotone = iteration_nullities
         .windows(2)
         .all(|pair| pair[0] >= pair[1]);
     if !exact_residual_verified
         || basis_matrix.rows != coordinate_dimension
         || basis_matrix.columns != nullity
-        || rank + nullity != coordinate_dimension
-        || iteration_nullities.len() != blocks.len() + 1
+        || rank.checked_add(nullity) != Some(coordinate_dimension)
+        || block_count.checked_add(1) != Some(iteration_nullities.len())
         || iteration_nullities.first() != Some(&coordinate_dimension)
         || iteration_nullities.last() != Some(&nullity)
         || !monotone
@@ -386,6 +389,27 @@ pub fn common_kernel_sparse(
         nullity,
         exact_residual_verified: true,
     })
+}
+
+/// Compute the exact canonical common kernel directly from sparse constraint blocks
+/// without allocating dense `coordinate_dimension x coordinate_dimension` matrices.
+pub fn common_kernel_sparse(
+    context: &Arc<CyclotomicContext>,
+    coordinate_dimension: usize,
+    blocks: &[Vec<SparseExactRow>],
+) -> ExactResult<CommonKernelResult> {
+    validate_sparse_blocks(context, coordinate_dimension, blocks)?;
+    let (basis_matrix, iteration_nullities, rank, nullity, exact_residual_verified) =
+        sparse_exact_common_kernel(context, coordinate_dimension, blocks)?;
+    common_kernel_finalize(
+        coordinate_dimension,
+        blocks.len(),
+        basis_matrix,
+        iteration_nullities,
+        rank,
+        nullity,
+        exact_residual_verified,
+    )
 }
 
 /// Compute the exact rank of a stacked collection of sparse constraint blocks.
@@ -411,26 +435,48 @@ pub fn common_kernel(problem: &CompiledProblem) -> ExactResult<CommonKernelResul
             );
         }
     }
-    let sparse_blocks: Vec<Vec<SparseExactRow>> = problem
+    if problem.context.conductor == 1 {
+        let constraints = problem
+            .constraints
+            .iter()
+            .map(rational_raw_from_exact)
+            .collect::<ExactResult<Vec<_>>>()?;
+        let raw = rational_raw_common_kernel(problem.coordinate_dimension, &constraints)?;
+        let basis = rational_raw_to_exact(&problem.context, &raw.basis_matrix)?;
+        return common_kernel_finalize(
+            problem.coordinate_dimension,
+            problem.constraints.len(),
+            basis,
+            raw.iteration_nullities,
+            raw.rank,
+            raw.nullity,
+            raw.exact_residual_verified,
+        );
+    }
+    let full_constraints = problem
         .constraints
         .iter()
-        .map(|matrix| {
-            let mut rows = Vec::new();
-            for r in 0..matrix.rows {
-                let offset = r * matrix.columns;
-                let mut row = Vec::new();
-                for c in 0..matrix.columns {
-                    let elem = &matrix.entries[offset + c];
-                    if !elem.is_zero() {
-                        row.push((c, elem.clone()));
-                    }
-                }
-                if !row.is_empty() {
-                    rows.push(row);
-                }
-            }
-            rows
-        })
-        .collect();
-    common_kernel_sparse(&problem.context, problem.coordinate_dimension, &sparse_blocks)
+        .map(coefficient_raw_from_exact)
+        .collect::<ExactResult<Vec<_>>>()?;
+    let plan = coefficient_work_plan(
+        &problem.context,
+        problem.coordinate_dimension,
+        &full_constraints,
+    )?;
+    let raw = coefficient_raw_common_kernel(
+        plan.coordinate_dimension,
+        &plan.raw_constraints,
+        Arc::clone(&plan.field_context),
+    )?;
+    let lifted = coefficient_work_plan_lift_basis(&plan, &raw.basis_matrix)?;
+    let basis = coefficient_raw_to_exact(&problem.context, &lifted)?;
+    common_kernel_finalize(
+        problem.coordinate_dimension,
+        problem.constraints.len(),
+        basis,
+        raw.iteration_nullities,
+        raw.rank,
+        raw.nullity,
+        raw.exact_residual_verified,
+    )
 }

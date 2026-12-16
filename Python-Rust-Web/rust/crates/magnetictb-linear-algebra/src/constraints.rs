@@ -222,11 +222,11 @@ fn sparse_conj_rows_of(matrix: &ExactMatrix) -> ExactResult<Vec<Vec<(usize, Elem
 fn sparse_rectangular_operation_rows(
     rows: usize,
     columns: usize,
+    entry_count: usize,
     operation: &RectangularConstraintOperation,
     one: &Element,
     minus_one: &Element,
 ) -> ExactResult<Vec<SparseExactRow>> {
-    let entry_count = rows * columns;
     let left_nz = sparse_rows_of(&operation.left);
     let right_conj_nz = sparse_conj_rows_of(&operation.right)?;
     let mut sparse_rows = Vec::new();
@@ -280,12 +280,11 @@ fn sparse_rectangular_operation_rows(
 }
 
 fn sparse_rectangular_generator_rows(
-    rows: usize,
     columns: usize,
+    entry_count: usize,
     left: &ExactMatrix,
     right: &ExactMatrix,
 ) -> ExactResult<Vec<SparseExactRow>> {
-    let entry_count = rows * columns;
     let left_nz = sparse_rows_of(left);
     // (right^T)[j, b] = right[b, j]
     let right_t_nz: Vec<Vec<(usize, &Element)>> = (0..columns)
@@ -350,9 +349,11 @@ pub fn compile_rectangular_sparse_constraint_blocks(
             "rectangular constraint dimensions must be positive",
         ));
     }
-    let coordinate_dimension = 2usize
-        .checked_mul(rows)
-        .and_then(|value| value.checked_mul(columns))
+    let entry_count = rows
+        .checked_mul(columns)
+        .ok_or_else(|| dimension_error("coordinate dimension overflows"))?;
+    let coordinate_dimension = entry_count
+        .checked_mul(2)
         .ok_or_else(|| dimension_error("coordinate dimension overflows"))?;
     let context = operations
         .first()
@@ -363,7 +364,11 @@ pub fn compile_rectangular_sparse_constraint_blocks(
         })?;
     let one = Element::one(&context)?;
     let minus_one = one.negate()?;
-    let mut blocks = Vec::with_capacity(operations.len() + usize::from(continuous_pair.is_some()));
+    let block_count = operations
+        .len()
+        .checked_add(usize::from(continuous_pair.is_some()))
+        .ok_or_else(|| dimension_error("constraint block count overflows"))?;
+    let mut blocks = Vec::with_capacity(block_count);
     if let Some((left, right)) = continuous_pair {
         if left.context() != &context
             || right.context() != &context
@@ -379,7 +384,7 @@ pub fn compile_rectangular_sparse_constraint_blocks(
             ));
         }
         blocks.push(sparse_rectangular_generator_rows(
-            rows, columns, left, right,
+            columns, entry_count, left, right,
         )?);
     }
     for operation in operations {
@@ -396,19 +401,27 @@ pub fn compile_rectangular_sparse_constraint_blocks(
             ));
         }
         blocks.push(sparse_rectangular_operation_rows(
-            rows, columns, operation, &one, &minus_one,
+            rows,
+            columns,
+            entry_count,
+            operation,
+            &one,
+            &minus_one,
         )?);
     }
     Ok((context, coordinate_dimension, blocks))
 }
 
-/// Solve the exact canonical constraint kernel directly from rectangular
-/// transport operations using sparse exact elimination.
+/// Solve the exact canonical constraint kernel from rectangular transport operations.
+///
+/// `SparseIncremental` builds sparse constraint rows directly and solves via sparse
+/// exact elimination; `Iterative`, `Stacked`, and `Cyclotomic` retain the original
+/// dense algorithms for independent cross-validation.
 ///
 /// When `retain_dense_blocks` is `false`, `constraint_blocks`, `constraint_matrix`,
-/// and `residual` are left empty (`0` rows) to avoid multi-gigabyte dense
-/// allocations while preserving bit-identical `basis_matrix`, `nullspace_rows`,
-/// `rank`, `nullity`, `iteration_nullities`, and exact certification flags.
+/// and `residual` are left empty (`0` rows) while preserving bit-identical
+/// `basis_matrix`, `nullspace_rows`, `rank`, `nullity`, `iteration_nullities`, and
+/// exact certification flags.
 pub fn solve_rectangular_constraint_kernel(
     rows: usize,
     columns: usize,
@@ -418,20 +431,35 @@ pub fn solve_rectangular_constraint_kernel(
     validation_level: ConstraintValidationLevel,
     retain_dense_blocks: bool,
 ) -> ExactResult<ConstraintKernelResult> {
+    if method != ConstraintKernelMethod::SparseIncremental {
+        let blocks =
+            compile_rectangular_constraint_blocks(rows, columns, operations, continuous_pair)?;
+        let context = Arc::clone(blocks[0].context());
+        let coordinate_dimension = 2usize
+            .checked_mul(rows)
+            .and_then(|value| value.checked_mul(columns))
+            .ok_or_else(|| dimension_error("coordinate dimension overflows"))?;
+        let mut solved = solve_constraint_kernel_with_options(
+            &context,
+            &blocks,
+            coordinate_dimension,
+            method,
+            validation_level,
+        )?;
+        if !retain_dense_blocks {
+            solved.constraint_blocks = Vec::new();
+            solved.constraint_matrix = ExactMatrix::zero(&context, 0, coordinate_dimension)?;
+            solved.residual = ExactMatrix::zero(&context, 0, solved.nullity)?;
+        }
+        return Ok(solved);
+    }
     let (context, coordinate_dimension, sparse_blocks) = compile_rectangular_sparse_constraint_blocks(
         rows,
         columns,
         operations,
         continuous_pair,
     )?;
-    let mut result = common_kernel_sparse(&context, coordinate_dimension, &sparse_blocks)?;
-    if matches!(
-        method,
-        ConstraintKernelMethod::Cyclotomic | ConstraintKernelMethod::Stacked
-    ) && !sparse_blocks.is_empty()
-    {
-        result.iteration_nullities = vec![coordinate_dimension, result.nullity];
-    }
+    let result = common_kernel_sparse(&context, coordinate_dimension, &sparse_blocks)?;
     let residual_computed = validation_level != ConstraintValidationLevel::None;
     let exact_residual_verified = residual_computed && result.exact_residual_verified;
     let independent_checked = validation_level == ConstraintValidationLevel::Full;
@@ -444,8 +472,8 @@ pub fn solve_rectangular_constraint_kernel(
     } else {
         result.rank
     };
-    let rank_nullity_verified =
-        rank_nullity_checked && independent_rank + result.nullity == coordinate_dimension;
+    let rank_nullity_verified = rank_nullity_checked
+        && independent_rank.checked_add(result.nullity) == Some(coordinate_dimension);
     let verified = match validation_level {
         ConstraintValidationLevel::None => true,
         ConstraintValidationLevel::Basic => exact_residual_verified,
@@ -535,6 +563,7 @@ pub struct ConstraintKernelResult {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConstraintKernelMethod {
+    SparseIncremental,
     Iterative,
     Stacked,
     Cyclotomic,
@@ -574,8 +603,8 @@ fn constraint_result(
     } else {
         result.rank
     };
-    let rank_nullity_verified =
-        rank_nullity_checked && independent_rank + result.nullity == coordinate_dimension;
+    let rank_nullity_verified = rank_nullity_checked
+        && independent_rank.checked_add(result.nullity) == Some(coordinate_dimension);
     let verified = match validation_level {
         ConstraintValidationLevel::None => true,
         ConstraintValidationLevel::Basic => exact_residual_verified,
@@ -619,7 +648,7 @@ pub fn solve_constraint_kernel(
         context,
         blocks,
         coordinate_dimension,
-        ConstraintKernelMethod::Iterative,
+        ConstraintKernelMethod::SparseIncremental,
     )
 }
 
@@ -661,6 +690,29 @@ pub fn solve_constraint_kernel_with_options(
         constraints: blocks.to_vec(),
     };
     let result = match method {
+        ConstraintKernelMethod::SparseIncremental => {
+            let sparse_blocks: Vec<Vec<SparseExactRow>> = blocks
+                .iter()
+                .map(|matrix| {
+                    let mut rows = Vec::new();
+                    for r in 0..matrix.rows() {
+                        let offset = r * matrix.columns();
+                        let mut row = Vec::new();
+                        for c in 0..matrix.columns() {
+                            let elem = &matrix.entries()[offset + c];
+                            if !elem.is_zero() {
+                                row.push((c, elem.clone()));
+                            }
+                        }
+                        if !row.is_empty() {
+                            rows.push(row);
+                        }
+                    }
+                    rows
+                })
+                .collect();
+            common_kernel_sparse(context, coordinate_dimension, &sparse_blocks)?
+        }
         ConstraintKernelMethod::Iterative => common_kernel(&problem)?,
         ConstraintKernelMethod::Cyclotomic | ConstraintKernelMethod::Stacked
             if blocks.is_empty() =>
@@ -840,6 +892,13 @@ mod tests {
             rational_matrix(&context, 1, 3, &[1, 1, 0]),
             rational_matrix(&context, 1, 3, &[0, 1, 1]),
         ];
+        let sparse_incremental = solve_constraint_kernel_with_method(
+            &context,
+            &blocks,
+            3,
+            ConstraintKernelMethod::SparseIncremental,
+        )
+        .expect("sparse incremental kernel");
         let iterative = solve_constraint_kernel_with_method(
             &context,
             &blocks,
@@ -861,9 +920,15 @@ mod tests {
             ConstraintKernelMethod::Cyclotomic,
         )
         .expect("cyclotomic kernel");
+        assert_eq!(sparse_incremental.method, ConstraintKernelMethod::SparseIncremental);
+        assert_eq!(iterative.method, ConstraintKernelMethod::Iterative);
+        assert_eq!(stacked.method, ConstraintKernelMethod::Stacked);
+        assert_eq!(cyclotomic.method, ConstraintKernelMethod::Cyclotomic);
+        assert_eq!(sparse_incremental.basis_matrix, iterative.basis_matrix);
         assert_eq!(iterative.basis_matrix, stacked.basis_matrix);
         assert_eq!(iterative.basis_matrix, cyclotomic.basis_matrix);
-        assert_eq!(iterative.nullity, 1);
+        assert_eq!(sparse_incremental.nullity, 1);
+        assert_eq!(sparse_incremental.iteration_nullities, vec![3, 2, 1]);
         assert_eq!(iterative.iteration_nullities, vec![3, 2, 1]);
         assert_eq!(stacked.iteration_nullities, vec![3, 1]);
         assert_eq!(cyclotomic.iteration_nullities, vec![3, 1]);
@@ -1009,6 +1074,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn sparse_rectangular_solver_matches_dense_solver_bit_identically() {
         let context = make_context(8, 8).expect("context");
         let i = Element::root_of_unity(&context, 4, 1).expect("i");
@@ -1074,11 +1140,12 @@ mod tests {
                 2,
                 &ops,
                 Some((&sy, &sy)),
-                ConstraintKernelMethod::Iterative,
+                ConstraintKernelMethod::SparseIncremental,
                 ConstraintValidationLevel::Full,
                 retain,
             )
             .expect("sparse solve");
+            assert_eq!(sparse.method, ConstraintKernelMethod::SparseIncremental);
             assert_eq!(sparse.basis_matrix, dense.basis_matrix);
             assert_eq!(sparse.nullspace_rows, dense.nullspace_rows);
             assert_eq!(sparse.rank, dense.rank);
@@ -1092,6 +1159,39 @@ mod tests {
                 if retain { dense_blocks.len() } else { 0 }
             );
             assert_basis_satisfies_constraints(&sparse.basis_matrix, 2, 2, &ops, Some((&sy, &sy)));
+
+            for dense_method in [
+                ConstraintKernelMethod::Iterative,
+                ConstraintKernelMethod::Stacked,
+                ConstraintKernelMethod::Cyclotomic,
+            ] {
+                let checked = super::solve_rectangular_constraint_kernel(
+                    2,
+                    2,
+                    &ops,
+                    Some((&sy, &sy)),
+                    dense_method,
+                    ConstraintValidationLevel::Full,
+                    retain,
+                )
+                .expect("dense rectangular solve");
+                assert_eq!(checked.method, dense_method);
+                assert_eq!(checked.basis_matrix, sparse.basis_matrix);
+                assert_eq!(checked.rank, sparse.rank);
+                assert_eq!(checked.nullity, sparse.nullity);
+                assert_eq!(
+                    checked.constraint_blocks.len(),
+                    if retain { dense_blocks.len() } else { 0 }
+                );
+                if matches!(
+                    dense_method,
+                    ConstraintKernelMethod::Stacked | ConstraintKernelMethod::Cyclotomic
+                ) {
+                    assert_eq!(checked.iteration_nullities, vec![8, 2]);
+                } else {
+                    assert_eq!(checked.iteration_nullities, sparse.iteration_nullities);
+                }
+            }
         }
     }
 
@@ -1168,7 +1268,7 @@ mod tests {
             3,
             &rect_ops,
             None,
-            ConstraintKernelMethod::Iterative,
+            ConstraintKernelMethod::SparseIncremental,
             ConstraintValidationLevel::Full,
             true,
         )
@@ -1193,11 +1293,82 @@ mod tests {
             1,
             &bad_op,
             None,
-            ConstraintKernelMethod::Iterative,
+            ConstraintKernelMethod::SparseIncremental,
             ConstraintValidationLevel::Basic,
             false,
         )
         .expect_err("conductor 3 cannot represent imaginary part");
         assert_eq!(err.tag(), "FieldRepresentationInsufficient");
+    }
+
+    #[test]
+    fn oversized_constraint_dimensions_return_error_without_panicking() {
+        let context = make_context(4, 8).expect("context");
+        let half_max = (usize::MAX / 2) + 1;
+
+        assert_eq!(
+            super::compile_rectangular_sparse_constraint_blocks(half_max, 2, &[], None)
+                .expect_err("sparse dim overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        assert_eq!(
+            compile_rectangular_constraint_blocks(half_max, 2, &[], None)
+                .expect_err("dense dim overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        assert_eq!(
+            crate::basis::dagger_coordinate_matrix(&context, 1, usize::MAX)
+                .expect_err("dagger dim overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        assert_eq!(
+            crate::basis::dagger_coordinate_matrix(&context, 1usize << 16, 1usize << 16)
+                .expect_err("dagger size overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        assert_eq!(
+            crate::basis::real_coordinates_to_matrix(&context, &[], 1, usize::MAX)
+                .expect_err("real_coordinates overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        let wide_zero = ExactMatrix::zero(&context, 0, half_max).expect("0 x half_max");
+        assert_eq!(
+            crate::matrix::block_matrix_2x2(&wide_zero, &wide_zero, &wide_zero, &wide_zero)
+                .expect_err("2x2 block col overflow")
+                .tag(),
+            "DimensionMismatch"
+        );
+        let tall_zero = ExactMatrix::zero(&context, usize::MAX, 0).expect("MAX x 0");
+        let id1 = ExactMatrix::identity(&context, 1).expect("1x1");
+        let kron = crate::matrix::kronecker(&id1, &tall_zero).expect("kron MAX x 0");
+        assert_eq!((kron.rows(), kron.columns()), (usize::MAX, 0));
+        let half_tall = ExactMatrix::zero(&context, usize::MAX / 2, 0).expect("half_tall");
+        let stacked_empty =
+            crate::matrix::block_matrix_2x2(&half_tall, &half_tall, &half_tall, &half_tall)
+                .expect("2x2 empty tall");
+        assert_eq!((stacked_empty.rows(), stacked_empty.columns()), (usize::MAX - 1, 0));
+
+        for method in [
+            ConstraintKernelMethod::SparseIncremental,
+            ConstraintKernelMethod::Iterative,
+            ConstraintKernelMethod::Stacked,
+            ConstraintKernelMethod::Cyclotomic,
+        ] {
+            assert!(
+                solve_constraint_kernel_with_options(
+                    &context,
+                    &[],
+                    usize::MAX,
+                    method,
+                    ConstraintValidationLevel::Basic,
+                )
+                .is_err()
+            );
+        }
     }
 }

@@ -5,6 +5,19 @@ fn dimension_error(detail: impl Into<String>) -> ExactError {
     ExactError::new("DimensionMismatch", detail)
 }
 
+pub(crate) fn try_vec_with_capacity<T>(len: usize, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)
+        .map_err(|_| dimension_error(detail))?;
+    Ok(vec)
+}
+
+pub(crate) fn try_vec_filled<T: Clone>(len: usize, value: T, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = try_vec_with_capacity(len, detail)?;
+    vec.resize(len, value);
+    Ok(vec)
+}
+
 fn representation_error(detail: impl Into<String>) -> ExactError {
     ExactError::new("FieldRepresentationInsufficient", detail)
 }
@@ -141,7 +154,14 @@ pub fn kronecker(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMa
     let count = rows
         .checked_mul(columns)
         .ok_or_else(|| dimension_error("Kronecker matrix size overflows"))?;
-    let mut entries = vec![Element::zero(left.context())?; count];
+    let mut entries = try_vec_filled(
+        count,
+        Element::zero(left.context())?,
+        "Kronecker matrix size overflows",
+    )?;
+    if count == 0 {
+        return ExactMatrix::new(Arc::clone(left.context()), rows, columns, entries);
+    }
     let right_rows = right.rows();
     let right_cols = right.columns();
     let right_nz: Vec<Vec<(usize, &Element)>> = (0..right_rows)
@@ -192,9 +212,21 @@ pub fn block_matrix_2x2(
     {
         return Err(dimension_error("2 by 2 block dimensions do not align"));
     }
-    let rows = top_left.rows() + bottom_left.rows();
-    let columns = top_left.columns() + top_right.columns();
-    let mut entries = Vec::with_capacity(rows * columns);
+    let rows = top_left
+        .rows()
+        .checked_add(bottom_left.rows())
+        .ok_or_else(|| dimension_error("2 by 2 block row count overflows"))?;
+    let columns = top_left
+        .columns()
+        .checked_add(top_right.columns())
+        .ok_or_else(|| dimension_error("2 by 2 block column count overflows"))?;
+    let count = rows
+        .checked_mul(columns)
+        .ok_or_else(|| dimension_error("2 by 2 block matrix size overflows"))?;
+    let mut entries = try_vec_with_capacity(count, "2 by 2 block matrix size overflows")?;
+    if count == 0 {
+        return ExactMatrix::new(Arc::clone(top_left.context()), rows, columns, entries);
+    }
     for row in 0..top_left.rows() {
         entries.extend_from_slice(
             &top_left.entries()[row * top_left.columns()..(row + 1) * top_left.columns()],

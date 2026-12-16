@@ -217,8 +217,9 @@ fn hamiltonian_options(
     let method_name = request
         .get("kernel_method")
         .and_then(Value::as_str)
-        .unwrap_or("Iterative");
+        .unwrap_or("SparseIncremental");
     let method = match method_name {
+        "SparseIncremental" => ConstraintKernelMethod::SparseIncremental,
         "Iterative" => ConstraintKernelMethod::Iterative,
         "Stacked" => ConstraintKernelMethod::Stacked,
         "Cyclotomic" => ConstraintKernelMethod::Cyclotomic,

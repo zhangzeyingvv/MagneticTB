@@ -84,7 +84,7 @@ pub fn compile_hermitian_bond_constraints(
         local_dimensions,
         site_actions,
         true,
-        ConstraintKernelMethod::Iterative,
+        ConstraintKernelMethod::SparseIncremental,
         ConstraintValidationLevel::Basic,
     )
 }
@@ -129,7 +129,7 @@ pub fn compile_hermitian_bond_constraints_with_continuous(
         site_actions,
         continuous_site_generators,
         true,
-        ConstraintKernelMethod::Iterative,
+        ConstraintKernelMethod::SparseIncremental,
         ConstraintValidationLevel::Basic,
     )
 }

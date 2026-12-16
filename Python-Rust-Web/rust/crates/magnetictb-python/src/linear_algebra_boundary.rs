@@ -77,6 +77,7 @@ fn dimensions(request: &Map<String, Value>) -> ExactResult<(usize, usize)> {
 
 fn kernel_to_json(result: &ConstraintKernelResult) -> Value {
     let method = match result.method {
+        ConstraintKernelMethod::SparseIncremental => "SparseIncremental",
         ConstraintKernelMethod::Iterative => "Iterative",
         ConstraintKernelMethod::Stacked => "Stacked",
         ConstraintKernelMethod::Cyclotomic => "Cyclotomic",
@@ -358,8 +359,9 @@ fn evaluate(request: &Map<String, Value>) -> ExactResult<Value> {
             let method = match request
                 .get("method")
                 .and_then(Value::as_str)
-                .unwrap_or("Iterative")
+                .unwrap_or("SparseIncremental")
             {
+                "SparseIncremental" => ConstraintKernelMethod::SparseIncremental,
                 "Iterative" => ConstraintKernelMethod::Iterative,
                 "Stacked" => ConstraintKernelMethod::Stacked,
                 "Cyclotomic" | "CyclotomicExact" => ConstraintKernelMethod::Cyclotomic,
