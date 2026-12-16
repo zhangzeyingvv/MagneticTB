@@ -19,11 +19,13 @@ pub use matrix::{
 
 #[cfg(test)]
 mod tests {
+    use super::fixture::{element_from_json, matrix_from_json, matrix_to_compact_json};
     use super::{
         CompiledProblem, CyclotomicContext, Element, ExactMatrix, Rational, common_kernel,
         common_kernel_sparse, cyclotomic_polynomial, make_context, multiply, null_space, rref,
         sparse_rank,
     };
+    use serde_json::json;
     use std::sync::Arc;
 
     /// Independent textbook dense RREF over `Element` (never calls `native_backend`).
@@ -373,5 +375,42 @@ mod tests {
             assert_eq!(rref(&empty_tall).expect("rref MAX x 0").rank, 0);
             assert_eq!(null_space(&empty_tall).expect("null_space MAX x 0").nullity, 0);
         }
+    }
+
+    #[test]
+    fn compact_json_roundtrips_and_rejects_malformed_duplicates() {
+        let context = make_context(12, 12).expect("context");
+        let z12 = Element::root_of_unity(&context, 12, 1).expect("z12");
+        let zero = Element::zero(&context).expect("0");
+        let dense = ExactMatrix::new(
+            Arc::clone(&context),
+            2,
+            2,
+            vec![
+                z12.clone(),
+                zero.clone(),
+                zero,
+                z12.conjugate().expect("conj"),
+            ],
+        )
+        .expect("matrix");
+        let compact_json = matrix_to_compact_json(&dense);
+        assert_eq!(
+            matrix_from_json(&context, &compact_json).expect("compact decode"),
+            dense
+        );
+
+        // Duplicate power in compact element must fail.
+        let dup_elem = json!({"e": [[0, "1", "1"], [0, "2", "1"]]});
+        assert!(element_from_json(&context, &dup_elem).is_err());
+        // Duplicate (row, col) in compact matrix must fail.
+        let dup_mat = json!({"rows": 2, "columns": 2, "sparse": [[0, 0, [[0, "1", "1"]]], [0, 0, [[0, "2", "1"]]]]});
+        assert!(matrix_from_json(&context, &dup_mat).is_err());
+        // Ambiguous sparse + entries must fail.
+        let both = json!({"rows": 1, "columns": 1, "sparse": [], "entries": []});
+        assert!(matrix_from_json(&context, &both).is_err());
+        // Oversized compact matrix shape must return Err without panicking.
+        let huge = json!({"rows": 1, "columns": usize::MAX, "sparse": []});
+        assert!(matrix_from_json(&context, &huge).is_err());
     }
 }

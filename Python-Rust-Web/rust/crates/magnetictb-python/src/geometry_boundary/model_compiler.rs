@@ -1175,7 +1175,11 @@ fn explicit_block_model_results(
             })
             .collect()
     };
-    let common = json!({
+    let compact = request
+        .get("compact_matrices")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let common_value = json!({
         "field_context": context_to_json(&context),
         "model_lattice": request.get("basis_lattice").unwrap_or(required(request, "lattice")?).clone(),
         "evaluated_model_lattice": matrix_to_json(&model_lattice),
@@ -1201,9 +1205,11 @@ fn explicit_block_model_results(
         "site_dimensions": &global_dimensions,
         "orbital_layout": orbital_layout,
         "representation_matrices": representation.representation_matrices().iter()
-            .map(matrix_to_json).collect::<Vec<_>>(),
+            .map(|matrix| serialize_matrix(matrix, compact)).collect::<Vec<_>>(),
     });
-    let common = object(&common)?.clone();
+    let common = object(&common_value)?.clone();
+    let identity_sha256 =
+        streaming_model_identity_sha256(&context, &common, representation.representation_matrices())?;
 
     shell_indices
         .iter()
@@ -1231,6 +1237,7 @@ fn explicit_block_model_results(
                 local_dimensions: &global_dimensions,
                 site_actions: &site_actions,
                 representation_matrices: representation.representation_matrices(),
+                compact,
             })?;
             let directed_bond_orbits = directed
                 .orbits()
@@ -1312,8 +1319,12 @@ fn explicit_block_model_results(
                 "validation_level".to_owned(),
                 Value::String(validation_level.clone()),
             );
-            let hamiltonian =
-                symbolic_hamiltonian_from_result(&context, &result, shell_index + 1)?;
+            let hamiltonian = symbolic_hamiltonian_from_result(
+                &context,
+                &result,
+                shell_index + 1,
+                Some(&identity_sha256),
+            )?;
             result.insert(
                 "model_identity_sha256".to_owned(),
                 hamiltonian["model_identity_sha256"].clone(),

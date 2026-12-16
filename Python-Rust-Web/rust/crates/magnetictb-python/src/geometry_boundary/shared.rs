@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use cyclotomic_nullspace::fixture::{
     array, context_from_json, context_to_json, element_from_json, element_to_json,
-    encoded_element_from_json, encoded_matrix_from_json, matrix_from_json, matrix_to_json, object,
-    size_field, string_field,
+    encoded_element_from_json, encoded_matrix_from_json, matrix_from_json, matrix_to_compact_json,
+    matrix_to_json, object, size_field, string_field,
 };
 use cyclotomic_nullspace::{
     CyclotomicContext, Element, ExactError, ExactMatrix, ExactResult, Rational,
@@ -50,6 +50,14 @@ use std::fmt::Write;
 
 fn malformed(detail: impl Into<String>) -> ExactError {
     ExactError::new("MalformedSerialization", detail)
+}
+
+fn serialize_matrix(matrix: &ExactMatrix, compact: bool) -> Value {
+    if compact {
+        matrix_to_compact_json(matrix)
+    } else {
+        matrix_to_json(matrix)
+    }
 }
 fn stable_machine_real(decimal: &str) -> ExactResult<Value> {
     let value = decimal.parse::<f64>().map_err(|_| {
@@ -331,8 +339,73 @@ fn quadratic_to_json(value: &QuadraticReal) -> Value {
     })
 }
 
+fn quadratic_to_compact_json(value: &QuadraticReal) -> Value {
+    let terms: Vec<Value> = value
+        .coefficients()
+        .iter()
+        .enumerate()
+        .filter(|(_, coefficient)| !coefficient.is_zero())
+        .map(|(index, coefficient)| {
+            json!([
+                index,
+                coefficient.numerator_string(),
+                coefficient.denominator_string()
+            ])
+        })
+        .collect();
+    json!({"q": terms})
+}
+
+fn serialize_vector(values: &[QuadraticReal], compact: bool) -> Value {
+    if compact {
+        Value::Array(values.iter().map(quadratic_to_compact_json).collect())
+    } else {
+        Value::Array(values.iter().map(quadratic_to_json).collect())
+    }
+}
+
 fn quadratic_from_json(value: &Value) -> ExactResult<QuadraticReal> {
     let record = object(value)?;
+    if let Some(compact_terms) = record.get("q") {
+        if record.contains_key("basis") || record.contains_key("coefficients") {
+            return Err(malformed(
+                "quadratic value cannot mix compact 'q' with canonical fields",
+            ));
+        }
+        let basis = [
+            QuadraticReal::one(),
+            QuadraticReal::sqrt_two(),
+            QuadraticReal::sqrt_three(),
+            QuadraticReal::sqrt_two().multiply(&QuadraticReal::sqrt_three()),
+        ];
+        let mut seen = [false; 4];
+        let mut total = QuadraticReal::zero();
+        for item in array(compact_terms)? {
+            let parts = array(item)?;
+            if parts.len() != 3 {
+                return Err(malformed(
+                    "compact quadratic term must be [index, numerator, denominator]",
+                ));
+            }
+            let index = cyclotomic_nullspace::fixture::size_value(&parts[0], "basis index")?;
+            if index >= 4 {
+                return Err(malformed("compact quadratic basis index out of range"));
+            }
+            if seen[index] {
+                return Err(malformed("compact quadratic value contains duplicate basis index"));
+            }
+            seen[index] = true;
+            let num = parts[1]
+                .as_str()
+                .ok_or_else(|| malformed("numerator must be a string"))?;
+            let den = parts[2]
+                .as_str()
+                .ok_or_else(|| malformed("denominator must be a string"))?;
+            let coeff = Rational::parse(num, den)?;
+            total = total.add(&basis[index].scale(&coeff));
+        }
+        return Ok(total);
+    }
     let basis = array(required(record, "basis")?)?;
     if basis.as_slice()
         != [

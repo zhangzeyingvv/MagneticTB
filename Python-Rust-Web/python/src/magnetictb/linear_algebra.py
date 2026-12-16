@@ -23,8 +23,20 @@ MatrixInput = Sequence[Sequence[ExactAtom]]
 
 
 def _freeze_json(value: Any) -> Any:
-    if isinstance(value, MappingProxyType):
+    value_type = type(value)
+    if (
+        value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+        or value is None
+        or value_type is MappingProxyType
+    ):
         return value
+    if value_type is dict:
+        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+    if value_type is list or value_type is tuple:
+        return tuple(_freeze_json(item) for item in value)
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
     if isinstance(value, (list, tuple)):
@@ -33,17 +45,43 @@ def _freeze_json(value: Any) -> Any:
 
 
 def _thaw_json(value: Any) -> Any:
+    value_type = type(value)
+    if (
+        value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+        or value is None
+    ):
+        return value
+    if value_type is dict or value_type is MappingProxyType:
+        return {key: _thaw_json(item) for key, item in value.items()}
+    if value_type is tuple or value_type is list:
+        return [_thaw_json(item) for item in value]
     if isinstance(value, Mapping):
         return {key: _thaw_json(item) for key, item in value.items()}
-    if isinstance(value, tuple):
+    if isinstance(value, (list, tuple)):
         return [_thaw_json(item) for item in value]
     return value
 
 
 def _hashable_json(value: Any) -> Any:
+    value_type = type(value)
+    if (
+        value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+        or value is None
+    ):
+        return value
+    if value_type is dict or value_type is MappingProxyType:
+        return tuple((key, _hashable_json(item)) for key, item in value.items())
+    if value_type is tuple or value_type is list:
+        return tuple(_hashable_json(item) for item in value)
     if isinstance(value, Mapping):
         return tuple((key, _hashable_json(item)) for key, item in value.items())
-    if isinstance(value, tuple):
+    if isinstance(value, (list, tuple)):
         return tuple(_hashable_json(item) for item in value)
     return value
 
@@ -439,7 +477,44 @@ def _strict_bool(value: Any, name: str) -> bool:
     return value
 
 
+def _compact_index(value: Any, limit: int, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value >= limit:
+        raise ValueError(f"invalid compact {label}: {value!r}")
+    return value
+
+
+def _compact_size(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"invalid compact {label}: {value!r}")
+    return value
+
+
+def _compact_fraction(num: Any, den: Any) -> Fraction:
+    if not isinstance(num, str) or not isinstance(den, str):
+        raise ValueError("compact rational numerator and denominator must be strings")
+    den_int = int(den)
+    if den_int == 0:
+        raise ValueError("compact rational denominator cannot be zero")
+    return Fraction(int(num), den_int)
+
+
 def _decode_element(value: Mapping[str, Any], field_spec: ExactField) -> CyclotomicElement:
+    if "e" in value:
+        if "coefficients" in value:
+            raise ValueError("element cannot mix compact 'e' and canonical 'coefficients'")
+        degree = len(field_spec.cyclotomic_polynomial) - 1
+        terms = value["e"]
+        if not terms:
+            return _zero_cyclotomic_element(field_spec.conductor, degree)
+        coeffs = [Fraction(0)] * degree
+        seen: set[int] = set()
+        for power, num, den in terms:
+            idx = _compact_index(power, degree, "element power")
+            if idx in seen:
+                raise ValueError(f"duplicate compact element power: {idx}")
+            seen.add(idx)
+            coeffs[idx] = _compact_fraction(num, den)
+        return CyclotomicElement(tuple(coeffs), field_spec.conductor)
     return CyclotomicElement(
         tuple(
             Fraction(int(coefficient["numerator"]), int(coefficient["denominator"]))
@@ -457,8 +532,58 @@ def _decode_nested_elements(value: Any, field_spec: ExactField) -> Any:
     return value
 
 
+@lru_cache(maxsize=64)
+def _zero_cyclotomic_element(conductor: int, degree: int) -> CyclotomicElement:
+    return CyclotomicElement((Fraction(0),) * degree, conductor)
+
+
+@lru_cache(maxsize=256)
+def _zero_matrix_row(
+    conductor: int, degree: int, columns: int
+) -> Tuple[CyclotomicElement, ...]:
+    return (_zero_cyclotomic_element(conductor, degree),) * columns
+
+
 def _decode_matrix(value: Mapping[str, Any], field_spec: ExactField) -> ExactMatrix:
-    columns = int(value["columns"])
+    columns = _compact_size(value["columns"], "matrix columns")
+    if "sparse" in value:
+        if "entries" in value:
+            raise ValueError("matrix cannot mix compact 'sparse' and canonical 'entries'")
+        rows_count = _compact_size(value["rows"], "matrix rows")
+        degree = len(field_spec.cyclotomic_polynomial) - 1
+        conductor = field_spec.conductor
+        zero_elem = _zero_cyclotomic_element(conductor, degree)
+        zero_row = _zero_matrix_row(conductor, degree, columns)
+        sparse = value["sparse"]
+        if not sparse:
+            return ExactMatrix((zero_row,) * rows_count)
+        row_buckets: Dict[int, list[CyclotomicElement]] = {}
+        seen_coords: set[Tuple[int, int]] = set()
+        for row_idx, col_idx, terms in sparse:
+            r = _compact_index(row_idx, rows_count, "matrix row")
+            c = _compact_index(col_idx, columns, "matrix column")
+            if (r, c) in seen_coords:
+                raise ValueError(f"duplicate compact matrix entry: ({r}, {c})")
+            seen_coords.add((r, c))
+            bucket = row_buckets.get(r)
+            if bucket is None:
+                bucket = [zero_elem] * columns
+                row_buckets[r] = bucket
+            coeffs = [Fraction(0)] * degree
+            seen_powers: set[int] = set()
+            for power, num, den in terms:
+                idx = _compact_index(power, degree, "element power")
+                if idx in seen_powers:
+                    raise ValueError(f"duplicate compact element power: {idx}")
+                seen_powers.add(idx)
+                coeffs[idx] = _compact_fraction(num, den)
+            bucket[c] = CyclotomicElement(tuple(coeffs), conductor)
+        return ExactMatrix(
+            tuple(
+                tuple(row_buckets[r]) if r in row_buckets else zero_row
+                for r in range(rows_count)
+            )
+        )
     entries = [_decode_element(item, field_spec) for item in value["entries"]]
     return ExactMatrix(
         tuple(
@@ -468,7 +593,107 @@ def _decode_matrix(value: Mapping[str, Any], field_spec: ExactField) -> ExactMat
     )
 
 
+def _expand_compact_matrix(value: Mapping[str, Any], degree: int) -> Dict[str, Any]:
+    rows = _compact_size(value["rows"], "matrix rows")
+    columns = _compact_size(value["columns"], "matrix columns")
+    entries = [
+        {"coefficients": [{"numerator": "0", "denominator": "1"} for _ in range(degree)]}
+        for _ in range(rows * columns)
+    ]
+    seen_coords: set[Tuple[int, int]] = set()
+    for row_idx, col_idx, terms in value["sparse"]:
+        r = _compact_index(row_idx, rows, "matrix row")
+        c = _compact_index(col_idx, columns, "matrix column")
+        if (r, c) in seen_coords:
+            raise ValueError(f"duplicate compact matrix entry: ({r}, {c})")
+        seen_coords.add((r, c))
+        coeffs = entries[r * columns + c]["coefficients"]
+        seen_powers: set[int] = set()
+        for power, num, den in terms:
+            idx = _compact_index(power, degree, "element power")
+            if idx in seen_powers:
+                raise ValueError(f"duplicate compact element power: {idx}")
+            seen_powers.add(idx)
+            frac = _compact_fraction(num, den)
+            coeffs[idx] = {"numerator": str(frac.numerator), "denominator": str(frac.denominator)}
+    return {"rows": rows, "columns": columns, "entries": entries}
+
+
+def _expand_compact_element(terms: Sequence[Any], degree: int) -> Dict[str, Any]:
+    coeffs = [{"numerator": "0", "denominator": "1"} for _ in range(degree)]
+    seen: set[int] = set()
+    for power, num, den in terms:
+        idx = _compact_index(power, degree, "element power")
+        if idx in seen:
+            raise ValueError(f"duplicate compact element power: {idx}")
+        seen.add(idx)
+        frac = _compact_fraction(num, den)
+        coeffs[idx] = {"numerator": str(frac.numerator), "denominator": str(frac.denominator)}
+    return {"coefficients": coeffs}
+
+
+def _expand_compact_quadratic(terms: Sequence[Any]) -> Dict[str, Any]:
+    coeffs = [{"numerator": "0", "denominator": "1"} for _ in range(4)]
+    seen: set[int] = set()
+    for index, num, den in terms:
+        idx = _compact_index(index, 4, "quadratic basis index")
+        if idx in seen:
+            raise ValueError(f"duplicate compact quadratic basis index: {idx}")
+        seen.add(idx)
+        frac = _compact_fraction(num, den)
+        coeffs[idx] = {"numerator": str(frac.numerator), "denominator": str(frac.denominator)}
+    return {"basis": ["1", "sqrt(2)", "sqrt(3)", "sqrt(6)"], "coefficients": coeffs}
+
+
+def _expand_compact_json(value: Any, degree: int) -> Any:
+    value_type = type(value)
+    if (
+        value_type is str
+        or value_type is int
+        or value_type is float
+        or value_type is bool
+        or value is None
+    ):
+        return value
+    if value_type is dict or value_type is MappingProxyType or isinstance(value, Mapping):
+        if "e" in value and "coefficients" in value:
+            raise ValueError("element cannot mix compact 'e' and canonical 'coefficients'")
+        if "q" in value and ("basis" in value or "coefficients" in value):
+            raise ValueError("quadratic value cannot mix compact 'q' with canonical fields")
+        if "sparse" in value and "entries" in value:
+            raise ValueError("matrix cannot mix compact 'sparse' and canonical 'entries'")
+        if len(value) == 1:
+            if "e" in value:
+                return _expand_compact_element(value["e"], degree)
+            if "q" in value:
+                return _expand_compact_quadratic(value["q"])
+        elif len(value) == 3 and "sparse" in value and "rows" in value and "columns" in value:
+            return _expand_compact_matrix(value, degree)
+        return {key: _expand_compact_json(item, degree) for key, item in value.items()}
+    if value_type is tuple or value_type is list or isinstance(value, (list, tuple)):
+        return [_expand_compact_json(item, degree) for item in value]
+    return value
+
+
+_ZERO_QUADRATIC = QuadraticNumber((Fraction(0), Fraction(0), Fraction(0), Fraction(0)))
+
+
 def _decode_quadratic(value: Mapping[str, Any]) -> QuadraticNumber:
+    if "q" in value:
+        if "basis" in value or "coefficients" in value:
+            raise ValueError("quadratic value cannot mix compact 'q' with canonical fields")
+        terms = value["q"]
+        if not terms:
+            return _ZERO_QUADRATIC
+        coeffs = [Fraction(0), Fraction(0), Fraction(0), Fraction(0)]
+        seen: set[int] = set()
+        for index, num, den in terms:
+            idx = _compact_index(index, 4, "quadratic basis index")
+            if idx in seen:
+                raise ValueError(f"duplicate compact quadratic basis index: {idx}")
+            seen.add(idx)
+            coeffs[idx] = _compact_fraction(num, den)
+        return QuadraticNumber(tuple(coeffs))  # type: ignore[arg-type]
     coefficients = tuple(
         Fraction(int(item["numerator"]), int(item["denominator"]))
         for item in value["coefficients"]
@@ -479,7 +704,7 @@ def _decode_quadratic(value: Mapping[str, Any]) -> QuadraticNumber:
 
 
 def _decode_phase_coordinate(value: Any) -> PhaseCoordinate:
-    if isinstance(value, Mapping) and "basis" in value:
+    if isinstance(value, Mapping) and ("basis" in value or "q" in value):
         return _decode_quadratic(value)
     if not isinstance(value, Mapping):
         if isinstance(value, bool) or not isinstance(value, int):
