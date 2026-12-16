@@ -466,7 +466,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
     ) -> HamiltonianSpace:
         self._validate_symham_options(
             shell,
@@ -543,7 +543,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
     ) -> Hamiltonian:
         """Return the advanced Rust-owned single-shell Hamiltonian object."""
 
@@ -618,7 +618,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
     ) -> list[list[HamiltonianExpression]]:
         """Return the stable-style symbolic Hamiltonian matrix for one shell."""
 
@@ -638,7 +638,7 @@ class PreparedModel:
             hermitian=True,
             cartesian_coordinates=False,
             validation_level="Basic",
-            kernel_method="Iterative",
+            kernel_method="SparseIncremental",
         )
         try:
             raw = geometry(
@@ -711,10 +711,10 @@ class PreparedModel:
                 "InvalidValidationLevel",
                 "validation_level must be 'None', 'Basic', or 'Full'",
             )
-        if kernel_method not in ("Iterative", "Stacked", "Cyclotomic"):
+        if kernel_method not in ("SparseIncremental", "Iterative", "Stacked", "Cyclotomic"):
             raise ModelError(
                 "InvalidKernelMethod",
-                "kernel_method must be 'Iterative', 'Stacked', or 'Cyclotomic'",
+                "kernel_method must be 'SparseIncremental', 'Iterative', 'Stacked', or 'Cyclotomic'",
             )
 
     def _shell_result_for_options(
@@ -726,7 +726,7 @@ class PreparedModel:
         kernel_method: str,
     ) -> Mapping[str, Any]:
         key = (shell, hermitian, kernel_method, validation_level)
-        if key == (shell, True, "Iterative", "Basic"):
+        if key == (shell, True, "SparseIncremental", "Basic"):
             return self._shell_results[shell - 1]
         with self._mode_cache_lock:
             cached = self._mode_cache.get(key)

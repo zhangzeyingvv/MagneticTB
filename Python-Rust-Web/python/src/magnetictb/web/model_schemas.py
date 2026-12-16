@@ -74,7 +74,7 @@ class HamiltonianOptions(BaseModel):
     hermitian: bool = True
     cartesian_coordinates: bool = False
     validation_level: Literal["None", "Basic", "Full"] = "Basic"
-    kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative"
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental"
 
 class ShellReportRequest(BaseModel):
     shell: int = Field(ge=1, le=128)
@@ -103,4 +103,4 @@ class CombineRequest(BaseModel):
     shells: List[int] = Field(min_length=2, max_length=128)
     hermitian: bool = True
     validation_level: Literal["None", "Basic", "Full"] = "Basic"
-    kernel_method: Literal["Iterative", "Stacked", "Cyclotomic"] = "Iterative"
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental"

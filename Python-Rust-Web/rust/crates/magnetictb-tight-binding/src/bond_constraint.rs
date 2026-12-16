@@ -4,8 +4,7 @@ use cyclotomic_nullspace::{ExactError, ExactMatrix, ExactResult};
 use magnetictb_crystal_geometry::PeriodicBondRecord;
 use magnetictb_linear_algebra::{
     ConstraintKernelMethod, ConstraintKernelResult, ConstraintTarget, ConstraintValidationLevel,
-    RectangularConstraintOperation, compile_rectangular_constraint_blocks,
-    solve_constraint_kernel_with_options,
+    RectangularConstraintOperation, solve_rectangular_constraint_kernel,
 };
 use magnetictb_symmetry::CompiledSeitzGroup;
 
@@ -85,7 +84,7 @@ pub fn compile_hermitian_bond_constraints(
         local_dimensions,
         site_actions,
         true,
-        ConstraintKernelMethod::Iterative,
+        ConstraintKernelMethod::SparseIncremental,
         ConstraintValidationLevel::Basic,
     )
 }
@@ -130,7 +129,7 @@ pub fn compile_hermitian_bond_constraints_with_continuous(
         site_actions,
         continuous_site_generators,
         true,
-        ConstraintKernelMethod::Iterative,
+        ConstraintKernelMethod::SparseIncremental,
         ConstraintValidationLevel::Basic,
     )
 }
@@ -146,6 +145,33 @@ pub fn compile_bond_constraints_with_continuous(
     hermitian: bool,
     method: ConstraintKernelMethod,
     validation_level: ConstraintValidationLevel,
+) -> ExactResult<BondConstraintData> {
+    compile_bond_constraints_with_options(
+        symmetry,
+        bonds,
+        directed,
+        local_dimensions,
+        site_actions,
+        continuous_site_generators,
+        hermitian,
+        method,
+        validation_level,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_bond_constraints_with_options(
+    symmetry: &CompiledSeitzGroup,
+    bonds: &[PeriodicBondRecord],
+    directed: &DirectedBondOrbitData,
+    local_dimensions: &[usize],
+    site_actions: &[Vec<ExactMatrix>],
+    continuous_site_generators: Option<&[ExactMatrix]>,
+    hermitian: bool,
+    method: ConstraintKernelMethod,
+    validation_level: ConstraintValidationLevel,
+    retain_dense_blocks: bool,
 ) -> ExactResult<BondConstraintData> {
     validate_inputs(
         symmetry,
@@ -209,19 +235,14 @@ pub fn compile_bond_constraints_with_continuous(
                 &generators[bond.target_site()],
             )
         });
-        let blocks = compile_rectangular_constraint_blocks(
+        let kernel = solve_rectangular_constraint_kernel(
             dimensions.0,
             dimensions.1,
             &operations,
             continuous_pair,
-        )?;
-        let coordinate_dimension = 2 * dimensions.0 * dimensions.1;
-        let kernel = solve_constraint_kernel_with_options(
-            site_actions[0][bond.source_site()].context(),
-            &blocks,
-            coordinate_dimension,
             method,
             validation_level,
+            retain_dense_blocks,
         )?;
         let source_directed_orbit_indices = if !hermitian || reverse_orbit == orbit_index {
             vec![orbit_index]

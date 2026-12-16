@@ -484,7 +484,7 @@ def showHoppingParameters(
     *,
     model: Optional[PreparedModel] = None,
     hermitian: bool = True,
-    kernel_method: str = "Iterative",
+    kernel_method: str = "SparseIncremental",
     validation_level: str = "Basic",
 ) -> TableReport:
     """Show representative sources or all real-space occurrences of a parameter."""

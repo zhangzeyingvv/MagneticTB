@@ -5,6 +5,19 @@ fn dimension_error(detail: impl Into<String>) -> ExactError {
     ExactError::new("DimensionMismatch", detail)
 }
 
+pub(crate) fn try_vec_with_capacity<T>(len: usize, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(len)
+        .map_err(|_| dimension_error(detail))?;
+    Ok(vec)
+}
+
+pub(crate) fn try_vec_filled<T: Clone>(len: usize, value: T, detail: &str) -> ExactResult<Vec<T>> {
+    let mut vec = try_vec_with_capacity(len, detail)?;
+    vec.resize(len, value);
+    Ok(vec)
+}
+
 fn representation_error(detail: impl Into<String>) -> ExactError {
     ExactError::new("FieldRepresentationInsufficient", detail)
 }
@@ -138,18 +151,44 @@ pub fn kronecker(left: &ExactMatrix, right: &ExactMatrix) -> ExactResult<ExactMa
         .columns()
         .checked_mul(right.columns())
         .ok_or_else(|| dimension_error("Kronecker column count overflows"))?;
-    let mut entries = Vec::with_capacity(
-        rows.checked_mul(columns)
-            .ok_or_else(|| dimension_error("Kronecker matrix size overflows"))?,
-    );
+    let count = rows
+        .checked_mul(columns)
+        .ok_or_else(|| dimension_error("Kronecker matrix size overflows"))?;
+    let mut entries = try_vec_filled(
+        count,
+        Element::zero(left.context())?,
+        "Kronecker matrix size overflows",
+    )?;
+    if count == 0 {
+        return ExactMatrix::new(Arc::clone(left.context()), rows, columns, entries);
+    }
+    let right_rows = right.rows();
+    let right_cols = right.columns();
+    let right_nz: Vec<Vec<(usize, &Element)>> = (0..right_rows)
+        .map(|rr| {
+            let offset = rr * right_cols;
+            (0..right_cols)
+                .filter_map(|rc| {
+                    let val = &right.entries()[offset + rc];
+                    (!val.is_zero()).then_some((rc, val))
+                })
+                .collect()
+        })
+        .collect();
     for left_row in 0..left.rows() {
-        for right_row in 0..right.rows() {
-            for left_column in 0..left.columns() {
-                for right_column in 0..right.columns() {
-                    entries.push(
-                        left.entry(left_row, left_column)?
-                            .multiply(right.entry(right_row, right_column)?)?,
-                    );
+        let l_offset = left_row * left.columns();
+        for left_column in 0..left.columns() {
+            let lv = &left.entries()[l_offset + left_column];
+            if lv.is_zero() {
+                continue;
+            }
+            for (right_row, r_nz) in right_nz.iter().enumerate() {
+                if r_nz.is_empty() {
+                    continue;
+                }
+                let out_row = (left_row * right_rows + right_row) * columns + left_column * right_cols;
+                for &(right_column, rv) in r_nz {
+                    entries[out_row + right_column] = lv.multiply(rv)?;
                 }
             }
         }
@@ -173,9 +212,21 @@ pub fn block_matrix_2x2(
     {
         return Err(dimension_error("2 by 2 block dimensions do not align"));
     }
-    let rows = top_left.rows() + bottom_left.rows();
-    let columns = top_left.columns() + top_right.columns();
-    let mut entries = Vec::with_capacity(rows * columns);
+    let rows = top_left
+        .rows()
+        .checked_add(bottom_left.rows())
+        .ok_or_else(|| dimension_error("2 by 2 block row count overflows"))?;
+    let columns = top_left
+        .columns()
+        .checked_add(top_right.columns())
+        .ok_or_else(|| dimension_error("2 by 2 block column count overflows"))?;
+    let count = rows
+        .checked_mul(columns)
+        .ok_or_else(|| dimension_error("2 by 2 block matrix size overflows"))?;
+    let mut entries = try_vec_with_capacity(count, "2 by 2 block matrix size overflows")?;
+    if count == 0 {
+        return ExactMatrix::new(Arc::clone(top_left.context()), rows, columns, entries);
+    }
     for row in 0..top_left.rows() {
         entries.extend_from_slice(
             &top_left.entries()[row * top_left.columns()..(row + 1) * top_left.columns()],
@@ -197,21 +248,29 @@ pub fn block_matrix_2x2(
 }
 
 pub fn real_and_imaginary_parts(value: &Element) -> ExactResult<(Element, Element)> {
+    if value.is_zero() {
+        let zero = Element::zero(value.context())?;
+        return Ok((zero.clone(), zero));
+    }
+    if value.coefficients().iter().skip(1).all(Rational::is_zero) {
+        return Ok((value.clone(), Element::zero(value.context())?));
+    }
     let conjugate = value.conjugate()?;
+    if conjugate == *value {
+        return Ok((value.clone(), Element::zero(value.context())?));
+    }
     let half = Rational::parse("1", "2")?;
     let real = value.add(&conjugate)?.scale(&half)?;
     let difference = value.subtract(&conjugate)?;
-    if difference.is_zero() {
-        return Ok((real, Element::zero(value.context())?));
-    }
     if value.context().conductor % 4 != 0 {
         return Err(representation_error(
             "the supplied cyclotomic context cannot represent exact real and imaginary parts",
         ));
     }
+    // (z - conj(z)) / (2i) = (z - conj(z)) * (-i / 2)
     let imaginary_unit = Element::root_of_unity(value.context(), 4, 1)?;
-    let twice_imaginary_unit = imaginary_unit.scale(&Rational::from_i64(2))?;
-    let imaginary = difference.divide(&twice_imaginary_unit)?;
+    let minus_half = Rational::parse("-1", "2")?;
+    let imaginary = difference.multiply(&imaginary_unit)?.scale(&minus_half)?;
     Ok((real, imaginary))
 }
 

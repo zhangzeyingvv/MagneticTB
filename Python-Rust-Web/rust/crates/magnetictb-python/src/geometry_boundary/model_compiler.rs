@@ -1210,30 +1210,18 @@ fn explicit_block_model_results(
         .map(|&shell_index| {
             let bonds = shells[shell_index].bonds();
             let directed = compile_directed_bond_orbits(&symmetry, &sites, bonds)?;
-            let constraints = if let Some(generators) = &continuous_generators {
-                compile_bond_constraints_with_continuous(
-                    &symmetry,
-                    bonds,
-                    &directed,
-                    &global_dimensions,
-                    &site_actions,
-                    Some(generators),
-                    hermitian,
-                    kernel_method,
-                    validation_kind,
-                )?
-            } else {
-                compile_bond_constraints(
-                    &symmetry,
-                    bonds,
-                    &directed,
-                    &global_dimensions,
-                    &site_actions,
-                    hermitian,
-                    kernel_method,
-                    validation_kind,
-                )?
-            };
+            let constraints = compile_bond_constraints_with_options(
+                &symmetry,
+                bonds,
+                &directed,
+                &global_dimensions,
+                &site_actions,
+                continuous_generators.as_deref(),
+                hermitian,
+                kernel_method,
+                validation_kind,
+                false,
+            )?;
             let solved = parameter_space_result(&ParameterSpaceInput {
                 context: &context,
                 symmetry: &symmetry,

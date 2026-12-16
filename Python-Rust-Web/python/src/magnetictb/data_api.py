@@ -421,7 +421,7 @@ class DataCatalog:
         target_shell: int,
         *,
         hermitian: bool = True,
-        kernel_method: str = "Iterative",
+        kernel_method: str = "SparseIncremental",
         validation_level: str = "Basic",
     ) -> Dict[str, Any]:
         """Compile Data, raw init input, and the exact Hamiltonian entirely in Rust."""
