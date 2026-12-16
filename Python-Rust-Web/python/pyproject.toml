@@ -5,13 +5,17 @@ build-backend = "maturin"
 [project]
 name = "magnetictb"
 version = "0.2.0"
-description = "Python interface to the MagneticTB Rust core"
+description = "Construct symmetry-constrained tight-binding Hamiltonians for magnetic and nonmagnetic materials"
+readme = "PYPI.md"
+authors = [{ name = "Zhang Zeying" }]
+keywords = ["tight-binding", "magnetic space groups", "spin-space groups", "band structure", "condensed matter"]
 requires-python = ">=3.9"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Physics",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
@@ -22,6 +26,12 @@ dependencies = [
     "matplotlib>=3.6,<4",
     "uvicorn[standard]>=0.23,<1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/zhangzeyingvv/MagneticTB"
+Documentation = "https://github.com/zhangzeyingvv/MagneticTB/blob/main/Python-Rust-Web/README.md"
+Issues = "https://github.com/zhangzeyingvv/MagneticTB/issues"
+Changelog = "https://github.com/zhangzeyingvv/MagneticTB#release-notes"
 
 [project.scripts]
 magnetictb-web = "magnetictb.web:main"

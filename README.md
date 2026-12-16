@@ -42,15 +42,16 @@ documentation, and examples.
 
 ### Python + Rust + Web
 
-Use CPython 3.9 or later. Download the `.whl` file for your operating system
-and CPU architecture from the release assets. The wheel includes the compiled
-Rust core and the Web interface.
+Install [MagneticTB from PyPI](https://pypi.org/project/magnetictb/) with
+`pip install magnetictb`. The wheels include the compiled Rust core and the
+Web interface for CPython 3.9+ on macOS (Apple Silicon), Windows (x86-64),
+and Linux (x86-64).
 
 Using `venv` on macOS, Linux, or WSL:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install /absolute/path/to/downloaded-wheel.whl
+.venv/bin/python -m pip install magnetictb
 .venv/bin/magnetictb-web
 ```
 
@@ -58,7 +59,7 @@ Using `venv` in Windows PowerShell:
 
 ```powershell
 py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install C:\absolute\path\to\downloaded-wheel.whl
+.venv\Scripts\python.exe -m pip install magnetictb
 .venv\Scripts\magnetictb-web.exe
 ```
 
@@ -67,12 +68,16 @@ Using Conda (recommended). On Windows, open Anaconda Prompt or Miniforge Prompt:
 ```sh
 conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
-python -m pip install /absolute/path/to/downloaded-wheel.whl
+python -m pip install magnetictb
 magnetictb-web
 ```
 
 Open <http://127.0.0.1:8000/> in a browser. The [API documentation](http://127.0.0.1:8000/api/docs)
 is available on the same server. Press `Ctrl+C` to stop it.
+
+For a manual installation, download the wheel for your platform from
+[GitHub Releases](https://github.com/zhangzeyingvv/MagneticTB/releases/tag/python-v0.2.0)
+and replace `magnetictb` in the `pip install` command with the path to the `.whl` file.
 
 See the [Python/Rust/Web README](Python-Rust-Web/README.md) and the
 [Web help center](Python-Rust-Web/docs/user-guide/web/index.html) for the
@@ -94,8 +99,9 @@ modeling workflow, API, exact inputs, and examples.
 
 ## Release Notes
 
-### Python/Rust 0.2.0 (unreleased)
+### Python/Rust 0.2.0 (2026-12-16)
 
+- Published the first [MagneticTB release on PyPI](https://pypi.org/project/magnetictb/0.2.0/).
 - Made `SparseIncremental` the default exact solver for `symham`. Sparse
   constraint matrices and more efficient matrix operations reduce the cost
   of constructing multi-orbital Hamiltonians ([#9](https://github.com/zhangzeyingvv/MagneticTB/pull/9),

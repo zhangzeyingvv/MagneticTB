@@ -33,13 +33,13 @@ Needs["MagneticTB`"]
 
 ### Python + Rust + Web
 
-使用 CPython 3.9 或更高版本。从 Release 资源中下载与操作系统和 CPU 架构匹配的 `.whl` 文件。安装包包含编译好的 Rust 核心和 Web 界面。
+使用 `pip install magnetictb` 从 [PyPI](https://pypi.org/project/magnetictb/) 安装。安装包内含编译好的 Rust 核心和 Web 界面，支持 macOS（Apple Silicon）、Windows（x86-64）和 Linux（x86-64）上的 CPython 3.9 及以上版本。
 
 在 macOS、Linux 或 WSL 中使用 `venv`：
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install /absolute/path/to/downloaded-wheel.whl
+.venv/bin/python -m pip install magnetictb
 .venv/bin/magnetictb-web
 ```
 
@@ -47,7 +47,7 @@ python3 -m venv .venv
 
 ```powershell
 py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install C:\absolute\path\to\downloaded-wheel.whl
+.venv\Scripts\python.exe -m pip install magnetictb
 .venv\Scripts\magnetictb-web.exe
 ```
 
@@ -56,11 +56,13 @@ py -3 -m venv .venv
 ```sh
 conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
-python -m pip install /absolute/path/to/downloaded-wheel.whl
+python -m pip install magnetictb
 magnetictb-web
 ```
 
 在浏览器中打开 <http://127.0.0.1:8000/>，也可查看 [API 文档](http://127.0.0.1:8000/api/docs)。按 `Ctrl+C` 停止服务。
+
+如需手动安装，可从 [GitHub Releases](https://github.com/zhangzeyingvv/MagneticTB/releases/tag/python-v0.2.0) 下载对应平台的 `.whl` 文件，将上述 `pip install` 命令中的 `magnetictb` 替换为该文件的路径。
 
 建模流程、API、精确输入和示例参见 [Python/Rust/Web 中文 README](Python-Rust-Web/README.zh-CN.md) 和 [Web 帮助中心](Python-Rust-Web/docs/user-guide/web/index.html)。
 
@@ -80,8 +82,9 @@ magnetictb-web
 
 ## 版本说明
 
-### Python/Rust 0.2.0（尚未发布）
+### Python/Rust 0.2.0（2026-12-16）
 
+- 首次在 [PyPI](https://pypi.org/project/magnetictb/0.2.0/) 发布 MagneticTB。
 - `symham` 默认使用 `SparseIncremental` 精确求解。通过稀疏存储约束矩阵和优化矩阵运算，降低了多轨道模型的哈密顿量构造开销（[#9](https://github.com/zhangzeyingvv/MagneticTB/pull/9)、[#10](https://github.com/zhangzeyingvv/MagneticTB/pull/10)、[#11](https://github.com/zhangzeyingvv/MagneticTB/pull/11)）。
 - 新增精确虚数单位 `I`。执行 `from magnetictb import I` 后，可直接输入 `-I`、`2*I` 和 `1+I` 等表达式。
 - `symham` 新增 `KernelMethod="NumericalReconstruction"`，用于数值重构和验证哈密顿量的参数基。
