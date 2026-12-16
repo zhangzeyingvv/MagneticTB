@@ -34,7 +34,7 @@ fn scalar_constraint_result(
             "nullity": orbit.kernel().nullity,
             "constraint_blocks": orbit.kernel().constraint_blocks.iter()
                 .map(matrix_to_json).collect::<Vec<_>>(),
-            "basis_matrix": matrix_to_json(&orbit.kernel().basis_matrix),
+            "basis_matrix": crate::linear_algebra_boundary::kernel_matrix_to_json(&orbit.kernel().basis_matrix),
             "exact_residual_verified": orbit.kernel().exact_residual_verified
         })).collect::<Vec<_>>()
     });
@@ -110,6 +110,12 @@ fn parameter_space_result(input: &ParameterSpaceInput<'_>) -> ExactResult<Value>
     let parameter_count = input.constraints.parameter_count();
     let mut parameter_solutions = Vec::with_capacity(parameter_count);
     let mut full_parameter_space_verified = true;
+    let numerical = input
+        .constraints
+        .orbits()
+        .iter()
+        .any(|orbit| orbit.kernel().numerical_diagnostics.is_some());
+    let mut numerical_verified = numerical;
     for selected in 0..parameter_count {
         let parameters_by_orbit =
             selected_parameter_vector(input.constraints, &zero, &one, selected);
@@ -127,8 +133,22 @@ fn parameter_space_result(input: &ParameterSpaceInput<'_>) -> ExactResult<Value>
             ExactMatrix::zero(input.context, total_dimension, total_dimension)?,
             |total, coefficient| add(&total, coefficient.matrix()),
         )?;
-        let verification =
-            verify_hamiltonian_symmetry(&solved, input.symmetry, input.representation_matrices)?;
+        let verification = if numerical {
+            magnetictb_tight_binding::verify_hamiltonian_symmetry_numerical(
+                &solved,
+                input.symmetry,
+                input.representation_matrices,
+            )?
+        } else {
+            verify_hamiltonian_symmetry(&solved, input.symmetry, input.representation_matrices)?
+        };
+        if numerical && !verification.numerically_verified() {
+            return Err(ExactError::new(
+                "NumericalReconstructionFailed",
+                "NumericalHamiltonianCovarianceFailed",
+            ));
+        }
+        numerical_verified &= verification.numerically_verified();
         full_parameter_space_verified &= verification.verified();
         parameter_solutions.push(solution_to_json(
             selected,
@@ -139,13 +159,18 @@ fn parameter_space_result(input: &ParameterSpaceInput<'_>) -> ExactResult<Value>
             input.compact,
         ));
     }
-    Ok(json!({
+    let mut output = json!({
         "parameter_count": parameter_count,
         "representation_matrices": input.representation_matrices.iter()
             .map(|matrix| serialize_matrix(matrix, input.compact)).collect::<Vec<_>>(),
         "parameter_basis_solutions": parameter_solutions,
-        "full_parameter_space_verified": full_parameter_space_verified
-    }))
+        "full_parameter_space_verified": if numerical { Value::Null } else { json!(full_parameter_space_verified) }
+    });
+    if numerical {
+        output["exact_verified"] = json!(false);
+        output["numerical_verified"] = json!(numerical_verified);
+    }
+    Ok(output)
 }
 
 fn selected_parameter_vector(
@@ -178,7 +203,7 @@ fn solution_to_json(
     verification: &magnetictb_tight_binding::HamiltonianSymmetryVerification,
     compact: bool,
 ) -> Value {
-    json!({
+    let mut output = json!({
         "parameter_index": selected,
         "representative_hoppings": solved.representative_hoppings().iter()
             .map(|matrix| serialize_matrix(matrix, compact)).collect::<Vec<_>>(),
@@ -200,7 +225,24 @@ fn solution_to_json(
             verification.gamma_unitary_commutator_by_operation(),
         "fourier_covariance_by_operation": verification.fourier_covariance_by_operation(),
         "verified": verification.verified()
-    })
+    });
+    if solved.is_numerical_candidate() {
+        for name in [
+            "verified",
+            "gamma_semilinear_by_operation",
+            "gamma_unitary_commutator_by_operation",
+            "fourier_covariance_by_operation",
+        ] {
+            let value = output[name].take();
+            output[format!("numerical_{name}")] = if name == "verified" {
+                json!(verification.numerically_verified())
+            } else {
+                value
+            };
+        }
+        output["exact_verified"] = json!(false);
+    }
+    output
 }
 
 fn directed_orbit_result(

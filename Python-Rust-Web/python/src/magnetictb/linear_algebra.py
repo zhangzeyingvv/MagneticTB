@@ -15,6 +15,8 @@ from math import isfinite
 from threading import RLock
 from types import MappingProxyType
 from typing import Any, Dict, Literal, Optional, Tuple, Union
+from .numerical import NumericalCoefficient, NumericalMatrix
+from .errors import ExactError
 
 ExactAtom = Union[int, float, complex, Fraction, "ExactExpr"]
 
@@ -391,6 +393,8 @@ def _encode_lattpar(value: Any) -> Dict[str, Any]:
 
 
 def _encode_exact(value: Any) -> Dict[str, Any]:
+    if isinstance(value, (NumericalCoefficient, NumericalMatrix)):
+        raise ExactError("ApproximateResultNotExact", "numerical reconstruction candidates cannot be exact inputs")
     if isinstance(value, bool):
         raise TypeError("bool is not an exact scalar")
     if isinstance(value, ExactExpr):
@@ -414,6 +418,10 @@ def _encode_exact(value: Any) -> Dict[str, Any]:
             "imaginary_decimal": repr(value.imag),
         }
     raise TypeError(f"unsupported exact scalar {type(value).__name__}")
+
+
+# Construct after the encoder is defined; this is syntax only, never Python 1j.
+I = exact_complex(0, 1)
 
 
 def _encode_evaluation_scalar(value: ExactAtom, name: str) -> Any:
@@ -498,7 +506,11 @@ def _compact_fraction(num: Any, den: Any) -> Fraction:
     return Fraction(int(num), den_int)
 
 
-def _decode_element(value: Mapping[str, Any], field_spec: ExactField) -> CyclotomicElement:
+def _decode_element(value: Mapping[str, Any], field_spec: ExactField) -> Union[CyclotomicElement, NumericalCoefficient]:
+    if value.get("kind") == "approximate_cyclotomic_snapshot":
+        if value.get("exact_verified") is not False or value.get("source") != "NumericalReconstruction":
+            raise RuntimeError("Rust returned incomplete numerical coefficient provenance")
+        return NumericalCoefficient(str(value["real"]), str(value["imaginary"]), int(value["precision"]))
     if "e" in value:
         if "coefficients" in value:
             raise ValueError("element cannot mix compact 'e' and canonical 'coefficients'")
@@ -544,9 +556,11 @@ def _zero_matrix_row(
     return (_zero_cyclotomic_element(conductor, degree),) * columns
 
 
-def _decode_matrix(value: Mapping[str, Any], field_spec: ExactField) -> ExactMatrix:
+def _decode_matrix(value: Mapping[str, Any], field_spec: ExactField) -> Union[ExactMatrix, NumericalMatrix]:
     columns = _compact_size(value["columns"], "matrix columns")
     if "sparse" in value:
+        if value.get("kind") == "approximate_matrix":
+            raise ValueError("numerical matrices cannot use exact sparse encoding")
         if "entries" in value:
             raise ValueError("matrix cannot mix compact 'sparse' and canonical 'entries'")
         rows_count = _compact_size(value["rows"], "matrix rows")
@@ -585,6 +599,11 @@ def _decode_matrix(value: Mapping[str, Any], field_spec: ExactField) -> ExactMat
             )
         )
     entries = [_decode_element(item, field_spec) for item in value["entries"]]
+    if value.get("kind") == "approximate_matrix":
+        if value.get("exact_verified") is not False or any(not isinstance(entry, NumericalCoefficient) for entry in entries):
+            raise RuntimeError("Rust returned incomplete numerical matrix provenance")
+        rows = int(value["rows"])
+        return NumericalMatrix(tuple(tuple(entries[row*columns:(row+1)*columns]) for row in range(rows)), (rows, columns))
     return ExactMatrix(
         tuple(
             tuple(entries[offset : offset + columns])
@@ -719,6 +738,8 @@ def _decode_phase_coordinate(value: Any) -> PhaseCoordinate:
 
 
 def _encode_cyclotomic_element(value: CyclotomicElement) -> Dict[str, Any]:
+    if isinstance(value, NumericalCoefficient):
+        raise ExactError("ApproximateResultNotExact", "numerical coefficients cannot be encoded as exact cyclotomic elements")
     return {
         "coefficients": [
             {
@@ -810,6 +831,8 @@ def _field_from_context(value: Mapping[str, Any]) -> ExactField:
 
 
 def _cyclotomic_to_user(value: CyclotomicElement) -> Any:
+    if isinstance(value, NumericalCoefficient):
+        return value.to_dict()
     if all(coefficient == 0 for coefficient in value.coefficients[1:]):
         return value.coefficients[0]
     return {
@@ -832,6 +855,8 @@ def _phase_coordinate_to_user(value: PhaseCoordinate) -> Any:
 
 
 def _matrix_to_user(value: ExactMatrix) -> list[list[Any]]:
+    if isinstance(value, NumericalMatrix):
+        return value.to_dict()
     return [
         [_cyclotomic_to_user(element) for element in row]
         for row in value.rows

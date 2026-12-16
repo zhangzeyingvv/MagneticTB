@@ -342,7 +342,7 @@ def symham(
     hermitian: bool = True,
     cartesian_coordinates: bool = False,
     validation_level: Literal["None", "Basic", "Full"] = "Basic",
-    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
     **stable_options: Any,
 ) -> list[list[HamiltonianExpression]]:
     """Return the current session's stable-style symbolic Hamiltonian matrix."""
@@ -389,7 +389,7 @@ def hamiltonian_object(
     hermitian: bool = True,
     cartesian_coordinates: bool = False,
     validation_level: Literal["None", "Basic", "Full"] = "Basic",
-    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
     **stable_options: Any,
 ) -> Hamiltonian:
     """Return the advanced immutable Rust Hamiltonian object for one shell."""
@@ -428,7 +428,7 @@ def hamiltonian_space(
     hermitian: bool = True,
     cartesian_coordinates: bool = False,
     validation_level: Literal["None", "Basic", "Full"] = "Basic",
-    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+    kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
 ) -> HamiltonianSpace:
     return current_model().hamiltonian_space(
         shell,

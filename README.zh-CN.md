@@ -2,20 +2,18 @@
 
 [English](README.md) | 简体中文
 
-MagneticTB 用于构造受对称性约束的紧束缚哈密顿量，支持磁空间群、非磁空间群和自旋空间群。给定所选 Wyckoff 位置的对称性与轨道信息后，它可以生成对称性允许的哈密顿量，并提供对称操作、能带结构及相关紧束缚计算工具。
+MagneticTB 根据晶体对称性和 Wyckoff 位置上的局域轨道构造紧束缚哈密顿量，支持磁空间群、非磁空间群和自旋空间群。
 
-本仓库包含两个可以独立使用的实现：
+可任选以下一个版本：
 
 - [`Mathematica/`](Mathematica/)：Wolfram Language 程序包、磁对称性数据、英文和简体中文文档以及示例 Notebook。
 - [`Python-Rust-Web/`](Python-Rust-Web/)：Rust 计算核心、Python API、Web 界面、运行时数据和用户文档。
-
-两个实现运行时互不依赖。
 
 ## 安装
 
 ### Mathematica
 
-当前 Mathematica Paclet 版本为 `2.0.10`，需要 Wolfram Language 12.1 或更高版本。
+MagneticTB `2.0.10` 需要 Wolfram Language 12.1 或更高版本。
 
 从 Release 资源中下载 `MagneticTB-2.0.10.paclet`，然后在 Mathematica 内核中使用绝对路径安装：
 
@@ -23,27 +21,25 @@ MagneticTB 用于构造受对称性约束的紧束缚哈密顿量，支持磁空
 PacletInstall["/absolute/path/to/MagneticTB-2.0.10.paclet"]
 ```
 
-安装完成后退出并重新启动 Mathematica，然后在新内核中检查并载入程序包：
+安装完成后重启 Mathematica，载入程序包：
 
 ```wl
-PacletFind["MagneticTB"]
 Needs["MagneticTB`"]
 ```
 
-要打开已安装的文档，请在 Mathematica 中选择 **帮助 > Wolfram 文档**，搜索 `MagneticTB`，然后在搜索结果中打开 **MagneticTB** 指南，即可浏览函数页面、教程和示例。也可以直接搜索 `init`、`initfromrep` 或 `symham` 等函数名，打开相应的参考页面。
+在 **帮助 > Wolfram 文档** 中搜索 `MagneticTB`，打开指南、教程和示例。也可以直接搜索 `init`、`initfromrep` 或 `symham` 查看函数帮助。
 
 更新、卸载、文档和示例的详细说明参见 [Mathematica README](Mathematica/README.zh-CN.md)。
 
-### Python + Rust
+### Python + Rust + Web
 
-Python 接口需要 CPython 3.9 或更高版本。从 Release 资源中下载与你的 Python 版本、操作系统和 CPU 架构匹配的 `.whl` 文件。Wheel 已包含编译后的 Rust 核心，普通用户不需要另外安装 Rust 或 Cargo。
+使用 CPython 3.9 或更高版本。从 Release 资源中下载与操作系统和 CPU 架构匹配的 `.whl` 文件。安装包包含编译好的 Rust 核心和 Web 界面。
 
 在 macOS、Linux 或 WSL 中使用 `venv`：
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install /absolute/path/to/downloaded-wheel.whl
-.venv/bin/python -c "import magnetictb; print(magnetictb.__version__)"
 .venv/bin/magnetictb-web
 ```
 
@@ -52,23 +48,19 @@ python3 -m venv .venv
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install C:\absolute\path\to\downloaded-wheel.whl
-.venv\Scripts\python.exe -c "import magnetictb; print(magnetictb.__version__)"
 .venv\Scripts\magnetictb-web.exe
 ```
 
-推荐使用 Conda。请在已启用 Conda 的终端中运行；Windows 可以使用 Anaconda Prompt 或 Miniforge Prompt：
+使用 Conda（推荐）。Windows 用户可打开 Anaconda Prompt 或 Miniforge Prompt：
 
 ```sh
 conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
 python -m pip install /absolute/path/to/downloaded-wheel.whl
-python -c "import magnetictb; print(magnetictb.__version__)"
 magnetictb-web
 ```
 
-当前程序包版本会输出 `0.1.0`。
-
-启动 `magnetictb-web` 后，在浏览器中打开 <http://127.0.0.1:8000/>。交互式 API 文档位于 <http://127.0.0.1:8000/api/docs>。服务默认只监听本机；按 `Ctrl+C` 停止。
+在浏览器中打开 <http://127.0.0.1:8000/>，也可查看 [API 文档](http://127.0.0.1:8000/api/docs)。按 `Ctrl+C` 停止服务。
 
 建模流程、API、精确输入和示例参见 [Python/Rust/Web 中文 README](Python-Rust-Web/README.zh-CN.md) 和 [Web 帮助中心](Python-Rust-Web/docs/user-guide/web/index.html)。
 
@@ -79,7 +71,6 @@ magnetictb-web
 - 获得对称操作的矩阵表示。
 - 按键层生成实空间和动量空间哈密顿量。
 - 处理和分析能带结构及相关模型性质。
-- 使用 Mathematica 接口，或使用由 Rust 计算核心支持的 Python API。
 
 ## 示例与文档
 
@@ -89,7 +80,12 @@ magnetictb-web
 
 ## 版本说明
 
-版本按时间从新到旧排列。
+### Python/Rust 0.2.0（尚未发布）
+
+- `symham` 默认使用 `SparseIncremental` 精确求解。通过稀疏存储约束矩阵和优化矩阵运算，降低了多轨道模型的哈密顿量构造开销（[#9](https://github.com/zhangzeyingvv/MagneticTB/pull/9)、[#10](https://github.com/zhangzeyingvv/MagneticTB/pull/10)、[#11](https://github.com/zhangzeyingvv/MagneticTB/pull/11)）。
+- 新增精确虚数单位 `I`。执行 `from magnetictb import I` 后，可直接输入 `-I`、`2*I` 和 `1+I` 等表达式。
+- `symham` 新增 `KernelMethod="NumericalReconstruction"`，用于数值重构和验证哈密顿量的参数基。
+- 修复斜晶格中键位移的笛卡尔坐标计算错误。
 
 ### Python/Rust 0.1.0（2026-08-18）
 
@@ -104,7 +100,7 @@ magnetictb-web
 
 - 利用线性代数和群表示论重写核心算法。
 - 加入诱导表示模式，现在可以构造最小紧束缚模型。
-- 加入 `initfromrep`，无需输入基函数，只需输入 site symmetry group 的表示即可构造紧束缚模型。
+- 加入 `initfromrep`，可用位点对称群的表示矩阵代替基函数，直接构造紧束缚模型。
 - 正式支持自旋空间群（SSG），包括 collinear、coplanar 和 non-coplanar 情形。
 - 为 `symham` 加入分圆域精确零空间 `KernelMethod`。
 

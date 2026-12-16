@@ -5,6 +5,16 @@ fn evaluate(
     let operation = required(request, "operation")?
         .as_str()
         .ok_or_else(|| malformed("operation must be a string"))?;
+    if matches!(
+        operation,
+        "combine_symbolic_hamiltonians"
+            | "cartesian_symbolic_hamiltonian"
+            | "evaluate_symbolic_hamiltonian"
+    ) {
+        if let Some(result) = numerical_symbolic_operation(request, operation)? {
+            return Ok(result);
+        }
+    }
     match operation {
         "periodic_bond_shells_in_box" => box_result(request),
         "find_periodic_bond_shells" => adaptive_result(request),
@@ -104,9 +114,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        cartesian_displacement, combine_symbolic_hamiltonians, convention_ii_matrix,
-        evaluate_symbolic_hamiltonian, normalize_stable_inexact, stable_machine_real,
-        symbolic_cartesian_displacement, vector_to_json,
+        cartesian_displacement, cartesian_lattice, combine_symbolic_hamiltonians,
+        convention_ii_matrix, evaluate_symbolic_hamiltonian, normalize_stable_inexact,
+        stable_machine_real, symbolic_cartesian_displacement, vector_to_json,
     };
     use magnetictb_crystal_geometry::QuadraticReal;
 
@@ -127,8 +137,10 @@ mod tests {
                 {"kind": "integer", "value": "3"}
             ]
         });
+        let context = make_context(1, 8).expect("rational context");
+        let evaluated = cartesian_lattice(&context, &lattice).expect("evaluated lattice");
         assert_eq!(
-            cartesian_displacement(&displacement, &lattice).expect("Cartesian displacement"),
+            cartesian_displacement(&displacement, &evaluated).expect("Cartesian displacement"),
             vector_to_json(&[two, three])
         );
 

@@ -392,7 +392,9 @@ fn quadratic_from_json(value: &Value) -> ExactResult<QuadraticReal> {
                 return Err(malformed("compact quadratic basis index out of range"));
             }
             if seen[index] {
-                return Err(malformed("compact quadratic value contains duplicate basis index"));
+                return Err(malformed(
+                    "compact quadratic value contains duplicate basis index",
+                ));
             }
             seen[index] = true;
             let num = parts[1]
@@ -447,37 +449,38 @@ fn quadratic_from_json(value: &Value) -> ExactResult<QuadraticReal> {
         }))
 }
 
-fn cartesian_displacement(displacement: &Value, lattice: &Value) -> ExactResult<Value> {
+fn cartesian_lattice(
+    context: &Arc<CyclotomicContext>,
+    value: &Value,
+) -> ExactResult<Vec<Vec<QuadraticReal>>> {
+    // Prepared models pass the already evaluated lattice. The low-level
+    // endpoint also accepts the original exact-expression matrix format.
+    let lattice = encoded_matrix_from_json(context, value)?;
+    (0..lattice.rows())
+        .map(|row| {
+            (0..lattice.columns())
+                .map(|column| {
+                    let entry = lattice.entry(row, column)?;
+                    if entry.coefficients().iter().skip(1).all(Rational::is_zero) {
+                        Ok(QuadraticReal::from_rational(
+                            entry.coefficients()[0].clone(),
+                        ))
+                    } else {
+                        quadratic_from_element(entry)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn cartesian_displacement(
+    displacement: &Value,
+    lattice: &[Vec<QuadraticReal>],
+) -> ExactResult<Value> {
     let displacement = array(displacement)?
         .iter()
         .map(quadratic_from_json)
-        .collect::<ExactResult<Vec<_>>>()?;
-    let lattice_record = object(lattice)?;
-    if lattice_record.get("kind").and_then(Value::as_str) != Some("matrix") {
-        return Err(malformed("model lattice must be an exact matrix"));
-    }
-    let rows = size_field(lattice_record, "rows")?;
-    let columns = size_field(lattice_record, "columns")?;
-    let entries: Vec<ExactExpression> = from_value(
-        required(lattice_record, "entries")?,
-        "model lattice entries",
-    )?;
-    if rows.checked_mul(columns) != Some(entries.len()) {
-        return Err(malformed(
-            "model lattice dimensions do not match its entries",
-        ));
-    }
-    let bindings = BTreeMap::new();
-    let lattice = entries
-        .chunks(columns)
-        .map(|row| {
-            row.iter()
-                .map(|entry| {
-                    QuadraticReal::from_expression(entry, &bindings)
-                        .map_err(|error| ExactError::new(error.tag(), error.to_string()))
-                })
-                .collect::<ExactResult<Vec<_>>>()
-        })
         .collect::<ExactResult<Vec<_>>>()?;
     if lattice.len() != displacement.len()
         || lattice.is_empty()
@@ -489,7 +492,7 @@ fn cartesian_displacement(displacement: &Value, lattice: &Value) -> ExactResult<
         ));
     }
     let mut cartesian = vec![QuadraticReal::zero(); lattice[0].len()];
-    for (coordinate, row) in displacement.iter().zip(&lattice) {
+    for (coordinate, row) in displacement.iter().zip(lattice) {
         for (result, lattice_value) in cartesian.iter_mut().zip(row) {
             *result = result.add(&coordinate.multiply(lattice_value));
         }

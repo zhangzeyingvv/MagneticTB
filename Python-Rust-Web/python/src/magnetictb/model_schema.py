@@ -11,6 +11,7 @@ from math import isfinite
 from threading import RLock
 from types import MappingProxyType
 from typing import Any, Dict, Literal, Optional, Tuple, Union
+from .numerical import warn_numerical_result
 
 from .model_dependencies import (
     BondRecord,
@@ -479,7 +480,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
     ) -> HamiltonianSpace:
         self._validate_symham_options(
             shell,
@@ -535,7 +536,7 @@ class PreparedModel:
                 gamma_hamiltonian=_decode_matrix(
                     solution["gamma_hamiltonian"], self._field
                 ),
-                verified=bool(solution["verified"]),
+                verified=solution["verified"],
             )
             for solution in solutions
         )
@@ -545,7 +546,7 @@ class PreparedModel:
             parameters=parameters,
             bonds=self.bond_shells[shell - 1],
             basis=basis,
-            covariance_verified=verified and all(item.verified for item in basis),
+            covariance_verified=None if raw.get("numerical_provenance") is not None else verified and all(item.verified for item in basis),
             _raw=raw,
         )
 
@@ -556,7 +557,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
     ) -> Hamiltonian:
         """Return the advanced Rust-owned single-shell Hamiltonian object."""
 
@@ -582,7 +583,7 @@ class PreparedModel:
             raw_hamiltonian = geometry(
                 "cartesian_symbolic_hamiltonian",
                 hamiltonian=_thaw_json(raw_hamiltonian),
-                lattice=_thaw_json(raw["model_lattice"]),
+                lattice=_thaw_json(raw["evaluated_model_lattice"]),
                 symbolic_lattice=self._symbolic_lattice(raw),
             )
         return _decode_hamiltonian(raw_hamiltonian)
@@ -631,7 +632,7 @@ class PreparedModel:
         hermitian: bool = True,
         cartesian_coordinates: bool = False,
         validation_level: Literal["None", "Basic", "Full"] = "Basic",
-        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic"] = "SparseIncremental",
+        kernel_method: Literal["SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"] = "SparseIncremental",
     ) -> list[list[HamiltonianExpression]]:
         """Return the stable-style symbolic Hamiltonian matrix for one shell."""
 
@@ -724,10 +725,10 @@ class PreparedModel:
                 "InvalidValidationLevel",
                 "validation_level must be 'None', 'Basic', or 'Full'",
             )
-        if kernel_method not in ("SparseIncremental", "Iterative", "Stacked", "Cyclotomic"):
+        if kernel_method not in ("SparseIncremental", "Iterative", "Stacked", "Cyclotomic", "NumericalReconstruction"):
             raise ModelError(
                 "InvalidKernelMethod",
-                "kernel_method must be 'SparseIncremental', 'Iterative', 'Stacked', or 'Cyclotomic'",
+                "kernel_method must be 'SparseIncremental', 'Iterative', 'Stacked', 'Cyclotomic', or 'NumericalReconstruction'",
             )
 
     def _shell_result_for_options(
@@ -744,6 +745,8 @@ class PreparedModel:
         with self._mode_cache_lock:
             cached = self._mode_cache.get(key)
             if cached is not None:
+                if kernel_method == "NumericalReconstruction":
+                    warn_numerical_result(cached.get("numerical_provenance"))
                 return cached
             recipe = self._compilation_recipe
             if recipe is None:
@@ -779,6 +782,10 @@ class PreparedModel:
             except ExactError as error:
                 raise ModelError(error.tag, error.detail) from None
             frozen = _freeze_json(result)
+            if kernel_method == "NumericalReconstruction":
+                if result.get("exact_verified") is not False or result.get("numerical_verified") is not True:
+                    raise RuntimeError("numerical solver returned incomplete provenance")
+                warn_numerical_result(result.get("numerical_provenance"))
             self._mode_cache[key] = frozen
             return frozen
 

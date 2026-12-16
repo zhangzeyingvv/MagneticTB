@@ -2,13 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-MagneticTB constructs symmetry-constrained tight-binding Hamiltonians for
-magnetic space groups, nonmagnetic space groups, and spin-space groups. Given
-the symmetry and orbital information at the selected Wyckoff positions, it
-generates the symmetry-allowed Hamiltonian and provides tools for symmetry
-operations, band structures, and related tight-binding calculations.
+MagneticTB constructs tight-binding Hamiltonians from crystal symmetry and
+local orbitals at Wyckoff positions. It supports magnetic space groups,
+nonmagnetic space groups, and spin-space groups.
 
-This repository contains two independently usable implementations:
+Choose either version:
 
 - [`Mathematica/`](Mathematica/): the Wolfram Language package, magnetic
   symmetry data, English and Simplified Chinese documentation, and example
@@ -16,14 +14,11 @@ This repository contains two independently usable implementations:
 - [`Python-Rust-Web/`](Python-Rust-Web/): the Rust computational core, Python
   API, Web interface, runtime data, and user documentation.
 
-The two implementations do not require one another at runtime.
-
 ## Installation
 
 ### Mathematica
 
-The current Mathematica paclet version is `2.0.10` and requires Wolfram
-Language 12.1 or later.
+MagneticTB `2.0.10` requires Wolfram Language 12.1 or later.
 
 Download `MagneticTB-2.0.10.paclet` from the release assets, then install it in
 a Mathematica kernel using its absolute path:
@@ -32,36 +27,30 @@ a Mathematica kernel using its absolute path:
 PacletInstall["/absolute/path/to/MagneticTB-2.0.10.paclet"]
 ```
 
-After installation, quit and restart Mathematica. Then verify and load the
-package in a new kernel:
+Restart Mathematica and load the package:
 
 ```wl
-PacletFind["MagneticTB"]
 Needs["MagneticTB`"]
 ```
 
-To open the installed documentation, choose **Help > Wolfram Documentation**
-in Mathematica and search for `MagneticTB`. Open the **MagneticTB** guide from
-the search results to browse the function pages, tutorials, and examples. You
-can also search for a function name such as `init`, `initfromrep`, or `symham`
-to open its reference page directly.
+Choose **Help > Wolfram Documentation** and search for `MagneticTB` to open
+the guide, tutorials, and examples. Search for `init`, `initfromrep`, or
+`symham` to open a function's reference page.
 
 See the [Mathematica README](Mathematica/README.md) for updating, uninstalling,
 documentation, and examples.
 
-### Python + Rust
+### Python + Rust + Web
 
-The Python interface requires CPython 3.9 or later. Download the `.whl` file
-matching your Python version, operating system, and CPU architecture from the
-release assets. The wheel includes the compiled Rust core; users do not need
-to install Rust or Cargo separately.
+Use CPython 3.9 or later. Download the `.whl` file for your operating system
+and CPU architecture from the release assets. The wheel includes the compiled
+Rust core and the Web interface.
 
 Using `venv` on macOS, Linux, or WSL:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install /absolute/path/to/downloaded-wheel.whl
-.venv/bin/python -c "import magnetictb; print(magnetictb.__version__)"
 .venv/bin/magnetictb-web
 ```
 
@@ -70,28 +59,20 @@ Using `venv` in Windows PowerShell:
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install C:\absolute\path\to\downloaded-wheel.whl
-.venv\Scripts\python.exe -c "import magnetictb; print(magnetictb.__version__)"
 .venv\Scripts\magnetictb-web.exe
 ```
 
-Using Conda is recommended. Open a Conda-enabled terminal (Anaconda Prompt or
-Miniforge Prompt on Windows), create an environment, and install the wheel
-with `pip` inside that environment:
+Using Conda (recommended). On Windows, open Anaconda Prompt or Miniforge Prompt:
 
 ```sh
 conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
 python -m pip install /absolute/path/to/downloaded-wheel.whl
-python -c "import magnetictb; print(magnetictb.__version__)"
 magnetictb-web
 ```
 
-The current package version prints `0.1.0`.
-
-After starting `magnetictb-web`, open <http://127.0.0.1:8000/> in a browser.
-Interactive API documentation is available at <http://127.0.0.1:8000/api/docs>.
-The service listens only on the local machine by default; press `Ctrl+C` to
-stop it.
+Open <http://127.0.0.1:8000/> in a browser. The [API documentation](http://127.0.0.1:8000/api/docs)
+is available on the same server. Press `Ctrl+C` to stop it.
 
 See the [Python/Rust/Web README](Python-Rust-Web/README.md) and the
 [Web help center](Python-Rust-Web/docs/user-guide/web/index.html) for the
@@ -104,8 +85,6 @@ modeling workflow, API, exact inputs, and examples.
 - Obtain matrix representations of symmetry operations.
 - Generate real-space and momentum-space Hamiltonians by bond shell.
 - Manipulate and analyze band structures and related model properties.
-- Use either the Mathematica interface or the Python API backed by the Rust
-  computational core.
 
 ## Examples and documentation
 
@@ -115,7 +94,17 @@ modeling workflow, API, exact inputs, and examples.
 
 ## Release Notes
 
-Releases are listed from newest to oldest.
+### Python/Rust 0.2.0 (unreleased)
+
+- Made `SparseIncremental` the default exact solver for `symham`. Sparse
+  constraint matrices and more efficient matrix operations reduce the cost
+  of constructing multi-orbital Hamiltonians ([#9](https://github.com/zhangzeyingvv/MagneticTB/pull/9),
+  [#10](https://github.com/zhangzeyingvv/MagneticTB/pull/10), [#11](https://github.com/zhangzeyingvv/MagneticTB/pull/11)).
+- Added the exact imaginary unit `I`. Use `from magnetictb import I` to
+  enter expressions such as `-I`, `2*I`, and `1+I`.
+- Added `KernelMethod="NumericalReconstruction"` to `symham` for numerical
+  reconstruction and validation of the Hamiltonian parameter basis.
+- Fixed Cartesian bond displacement calculations for oblique lattices.
 
 ### Python/Rust 0.1.0 (2026-08-18)
 
@@ -134,8 +123,8 @@ Releases are listed from newest to oldest.
   representation theory.
 - Added the induced-representation mode, enabling construction of minimal
   tight-binding models.
-- Added `initfromrep`, enabling construction of a tight-binding model from
-  site symmetry group representation input without basis-functions.
+- Added `initfromrep` to construct tight-binding models using site-symmetry
+  group representation matrices as input in place of basis functions.
 - Added full support for spin-space groups (SSGs), including collinear,
   coplanar, and non-coplanar cases.
 - Added the cyclotomic exact null-space kernel as a `KernelMethod` available to

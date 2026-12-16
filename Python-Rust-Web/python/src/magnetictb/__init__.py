@@ -1,5 +1,7 @@
 """Python interface to the MagneticTB Rust core."""
 
+from .numerical import NumericalReconstructionWarning, NumericalCoefficient, NumericalMatrix
+
 from .api import (
     DataCatalog,
     DataError,
@@ -152,6 +154,7 @@ from .modeling import (
     HamiltonianTerm,
     InducedOrbit,
     InducedRepresentation,
+    I,
     MSG,
     MagneticGroupSelector,
     OrbitalRecord,
@@ -201,6 +204,7 @@ from .core_bindings import linear_algebra as linear_algebra
 from .core_bindings import tight_binding as tight_binding
 
 __all__ = [
+    "I",
     "DataCatalog",
     "DataError",
     "ExactError",
@@ -384,6 +388,9 @@ __all__ = [
     "show_hopping_parameters",
     "showMSGWyckoff",
     "show_msg_wyckoff",
+    "NumericalReconstructionWarning",
+    "NumericalCoefficient",
+    "NumericalMatrix",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -131,6 +131,8 @@ fn cartesian_symbolic_hamiltonian(request: &serde_json::Map<String, Value>) -> E
             "only symbolic Hamiltonian v1 can be converted to Cartesian momentum",
         ));
     }
+    let context = context_from_json(required(record, "field_context")?, 128)?;
+    let evaluated = cartesian_lattice(&context, lattice)?;
     for term in record
         .get_mut("terms")
         .and_then(Value::as_array_mut)
@@ -145,7 +147,7 @@ fn cartesian_symbolic_hamiltonian(request: &serde_json::Map<String, Value>) -> E
                 .as_object_mut()
                 .ok_or_else(|| malformed("Fourier coefficient must be an object"))?;
             let fractional = required(coefficient, "displacement")?.clone();
-            let numerical = cartesian_displacement(&fractional, lattice)?;
+            let numerical = cartesian_displacement(&fractional, &evaluated)?;
             let symbolic = symbolic_cartesian_displacement(&fractional, &symbolic_lattice)?;
             coefficient.insert("displacement".to_owned(), symbolic);
             coefficient.insert("numerical_displacement".to_owned(), numerical);
@@ -168,7 +170,7 @@ fn cartesian_symbolic_hamiltonian(request: &serde_json::Map<String, Value>) -> E
                     .as_object_mut()
                     .ok_or_else(|| malformed("Hamiltonian contribution must be an object"))?;
                 let fractional = required(contribution, "displacement")?.clone();
-                let numerical = cartesian_displacement(&fractional, lattice)?;
+                let numerical = cartesian_displacement(&fractional, &evaluated)?;
                 let symbolic = symbolic_cartesian_displacement(&fractional, &symbolic_lattice)?;
                 contribution.insert("displacement".to_owned(), symbolic);
                 contribution.insert("numerical_displacement".to_owned(), numerical);
@@ -223,6 +225,7 @@ fn hamiltonian_options(
         "Iterative" => ConstraintKernelMethod::Iterative,
         "Stacked" => ConstraintKernelMethod::Stacked,
         "Cyclotomic" => ConstraintKernelMethod::Cyclotomic,
+        "NumericalReconstruction" => ConstraintKernelMethod::NumericalReconstruction,
         _ => {
             return Err(ExactError::new(
                 "InvalidKernelMethod",
@@ -246,12 +249,22 @@ fn hamiltonian_options(
         "Full" => ConstraintValidationLevel::Full,
         _ => unreachable!("validation was checked above"),
     };
+    if method == ConstraintKernelMethod::NumericalReconstruction && validation != "Basic" {
+        return Err(ExactError::new(
+            "IncompatibleOptions",
+            "NumericalReconstruction requires ValidationLevel Basic",
+        ));
+    }
     Ok((
         hermitian,
         method,
         validation_kind,
         method_name.to_owned(),
-        validation.to_owned(),
+        if method == ConstraintKernelMethod::NumericalReconstruction {
+            "Numerical".to_owned()
+        } else {
+            validation.to_owned()
+        },
     ))
 }
 
@@ -467,6 +480,42 @@ fn streaming_model_identity_sha256(
     Ok(output)
 }
 
+fn normalized_fourier_terms(terms: &Value, degree: usize) -> ExactResult<Vec<Value>> {
+    let mut seen_power = vec![false; degree];
+    let mut normalized_terms = Vec::new();
+    for term in array(terms)? {
+        let parts = array(term)?;
+        if parts.len() != 3 {
+            return Err(malformed(
+                "sparse element term must be [power, numerator, denominator]",
+            ));
+        }
+        let power = cyclotomic_nullspace::fixture::size_value(&parts[0], "power")?;
+        if power >= degree {
+            return Err(malformed("sparse element power exceeds context degree"));
+        }
+        if seen_power[power] {
+            return Err(malformed("sparse element contains duplicate power"));
+        }
+        seen_power[power] = true;
+        let num = parts[1]
+            .as_str()
+            .ok_or_else(|| malformed("numerator must be a string"))?;
+        let den = parts[2]
+            .as_str()
+            .ok_or_else(|| malformed("denominator must be a string"))?;
+        let rational = Rational::parse(num, den)?;
+        if !rational.is_zero() {
+            normalized_terms.push(json!([
+                power,
+                rational.numerator_string(),
+                rational.denominator_string()
+            ]));
+        }
+    }
+    Ok(normalized_terms)
+}
+
 fn hamiltonian_matrix_entries(
     context: &Arc<CyclotomicContext>,
     dimension: usize,
@@ -514,38 +563,7 @@ fn hamiltonian_matrix_entries(
                             "sparse Fourier coefficient matrix contains duplicate (row, column)",
                         ));
                     }
-                    let mut seen_power = vec![false; context.degree];
-                    let mut normalized_terms = Vec::new();
-                    for term in array(&tuple[2])? {
-                        let parts = array(term)?;
-                        if parts.len() != 3 {
-                            return Err(malformed(
-                                "sparse element term must be [power, numerator, denominator]",
-                            ));
-                        }
-                        let power = cyclotomic_nullspace::fixture::size_value(&parts[0], "power")?;
-                        if power >= context.degree {
-                            return Err(malformed("sparse element power exceeds context degree"));
-                        }
-                        if seen_power[power] {
-                            return Err(malformed("sparse element contains duplicate power"));
-                        }
-                        seen_power[power] = true;
-                        let num = parts[1]
-                            .as_str()
-                            .ok_or_else(|| malformed("numerator must be a string"))?;
-                        let den = parts[2]
-                            .as_str()
-                            .ok_or_else(|| malformed("denominator must be a string"))?;
-                        let rational = Rational::parse(num, den)?;
-                        if !rational.is_zero() {
-                            normalized_terms.push(json!([
-                                power,
-                                rational.numerator_string(),
-                                rational.denominator_string()
-                            ]));
-                        }
-                    }
+                    let normalized_terms = normalized_fourier_terms(&tuple[2], context.degree)?;
                     if normalized_terms.is_empty() {
                         continue;
                     }
@@ -1617,7 +1635,12 @@ mod streaming_hash_tests {
             Arc::clone(&context),
             2,
             2,
-            vec![z8.clone(), zero.clone(), zero, z8.conjugate().expect("conj")],
+            vec![
+                z8.clone(),
+                zero.clone(),
+                zero,
+                z8.conjugate().expect("conj"),
+            ],
         )
         .expect("rep");
         let common_val = json!({

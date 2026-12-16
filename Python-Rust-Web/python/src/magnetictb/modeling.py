@@ -10,6 +10,7 @@ from .linear_algebra import (
     ExactExpr,
     ExactField,
     ExactMatrix,
+    I,
     MatrixInput,
     PhaseCoordinate,
     QuadraticNumber,

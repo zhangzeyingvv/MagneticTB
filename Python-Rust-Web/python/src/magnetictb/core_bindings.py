@@ -148,7 +148,11 @@ def linear_algebra(
     if not isinstance(operation, str):
         raise TypeError("operation must be a string")
     request = {"operation": operation, "context": context, **arguments}
-    return _decode_result(linear_algebra_json(_encode(request)))
+    result = _decode_result(linear_algebra_json(_encode(request)))
+    if result.get("numerical_verified") is True:
+        from .numerical import warn_numerical_result
+        warn_numerical_result(result.get("numerical_provenance"))
+    return result
 
 
 def representation(operation: str, **arguments: Any) -> Dict[str, Any]:

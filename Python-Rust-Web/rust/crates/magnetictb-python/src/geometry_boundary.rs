@@ -1,6 +1,7 @@
 // The boundary remains one Rust module so private helpers and error semantics
 // are unchanged.  The included files follow the Mathematica package domains.
 include!("geometry_boundary/shared.rs");
+include!("geometry_boundary/numerical_boundary.rs");
 include!("geometry_boundary/tight_binding.rs");
 include!("geometry_boundary/properties.rs");
 include!("geometry_boundary/physical_representation_support.rs");

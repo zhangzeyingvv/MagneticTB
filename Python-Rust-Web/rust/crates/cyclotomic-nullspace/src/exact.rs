@@ -3,8 +3,9 @@
 
 use crate::error::{ExactResult, fail};
 use num_bigint::BigInt;
+use num_integer::Integer;
 use num_rational::BigRational;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
@@ -258,6 +259,33 @@ impl Rational {
         Self::from_big(self.to_big_rational() * right.to_big_rational())
     }
 
+    pub(crate) const fn is_big(&self) -> bool {
+        matches!(self.repr, RationalRepr::Big(_))
+    }
+
+    /// Keep the fused, single-normalization operation for arbitrary precision inputs.
+    fn subtract_product(&self, left: &Self, right: &Self) -> Self {
+        if left.is_zero() || right.is_zero() {
+            return self.clone();
+        }
+        if !self.is_big() && !left.is_big() && !right.is_big() {
+            return self.subtract(&left.multiply(right));
+        }
+        let (target, l, r) = (
+            self.to_big_rational(),
+            left.to_big_rational(),
+            right.to_big_rational(),
+        );
+        let product_denominator = l.denom() * r.denom();
+        let gcd = target.denom().gcd(&product_denominator);
+        let target_scale = &product_denominator / &gcd;
+        let product_scale = target.denom() / &gcd;
+        Self::from_big(BigRational::new(
+            target.numer() * &target_scale - l.numer() * r.numer() * product_scale,
+            target.denom() * target_scale,
+        ))
+    }
+
     pub fn divide(&self, right: &Self) -> ExactResult<Self> {
         if right.is_zero() {
             return fail("DivisionByZero", "division by zero rational");
@@ -334,6 +362,115 @@ impl From<i64> for Rational {
 }
 
 pub type Polynomial = Vec<Rational>;
+
+/// Internal batch representation only. Public coefficients remain individually
+/// reduced rationals; no approximation or change of the polynomial basis occurs.
+pub(crate) struct IntegerPolynomial {
+    pub numerators: Vec<BigInt>,
+    pub denominator: BigInt,
+}
+
+impl IntegerPolynomial {
+    pub fn from_rationals(value: &[Rational]) -> Self {
+        let parts: Vec<_> = value.iter().map(Rational::to_big_rational).collect();
+        let mut denominator = BigInt::one();
+        for coefficient in &parts {
+            if !coefficient.denom().is_one() && coefficient.denom() != &denominator {
+                denominator = denominator.lcm(coefficient.denom());
+            }
+        }
+        let numerators = parts
+            .into_iter()
+            .map(|coefficient| {
+                let (num, den) = coefficient.into_raw();
+                if num.is_zero() || den == denominator {
+                    num
+                } else {
+                    num * (&denominator / den)
+                }
+            })
+            .collect();
+        Self {
+            numerators,
+            denominator,
+        }
+    }
+
+    pub fn zero(length: usize) -> Self {
+        Self {
+            numerators: vec![BigInt::zero(); length],
+            denominator: BigInt::one(),
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.numerators.iter().all(Zero::is_zero)
+    }
+
+    pub fn product(&self, right: &Self) -> Self {
+        let mut result = Self::zero(self.numerators.len() + right.numerators.len() - 1);
+        for (left_index, left_value) in self.numerators.iter().enumerate() {
+            if left_value.is_zero() {
+                continue;
+            }
+            for (right_index, right_value) in right.numerators.iter().enumerate() {
+                if !right_value.is_zero() {
+                    result.numerators[left_index + right_index] += left_value * right_value;
+                }
+            }
+        }
+        result.denominator = &self.denominator * &right.denominator;
+        result
+    }
+
+    pub fn add_assign(&mut self, right: Self, subtract: bool) {
+        let (left_scale, right_scale) = if self.denominator == right.denominator {
+            (BigInt::one(), BigInt::one())
+        } else {
+            let gcd = self.denominator.gcd(&right.denominator);
+            (&right.denominator / &gcd, &self.denominator / &gcd)
+        };
+        for (left, right) in self.numerators.iter_mut().zip(right.numerators) {
+            if !left_scale.is_one() {
+                *left *= &left_scale;
+            }
+            let term = if right_scale.is_one() {
+                right
+            } else {
+                right * &right_scale
+            };
+            if subtract {
+                *left -= term;
+            } else {
+                *left += term;
+            }
+        }
+        self.denominator *= left_scale;
+    }
+
+    pub fn into_rationals(mut self) -> ExactResult<Vec<Rational>> {
+        // Remove shared content once, before reducing each public coefficient.
+        let mut content = self.denominator.clone();
+        for numerator in &self.numerators {
+            if content.is_one() {
+                break;
+            }
+            if !numerator.is_zero() {
+                content = content.gcd(numerator);
+            }
+        }
+        if !content.is_one() {
+            self.denominator /= &content;
+            for numerator in &mut self.numerators {
+                *numerator /= &content;
+            }
+        }
+        self.numerators
+            .into_iter()
+            .map(|numerator| Rational::new(numerator, self.denominator.clone()))
+            .collect()
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PolynomialDivision {
@@ -425,6 +562,15 @@ pub fn polynomial_multiply(left: &[Rational], right: &[Rational]) -> Polynomial 
     if polynomial_is_zero(&left) || polynomial_is_zero(&right) {
         return vec![Rational::zero()];
     }
+    if left.iter().chain(&right).any(Rational::is_big) {
+        let product = IntegerPolynomial::from_rationals(&left)
+            .product(&IntegerPolynomial::from_rationals(&right));
+        return polynomial_normalize(
+            product
+                .into_rationals()
+                .expect("nonzero rational denominators"),
+        );
+    }
     let mut result = vec![Rational::zero(); left.len() + right.len() - 1];
     for (left_index, left_value) in left.iter().enumerate() {
         if left_value.is_zero() {
@@ -461,12 +607,12 @@ pub fn polynomial_div_rem(
         let shift = remainder_degree - divisor_degree;
         let factor = remainder[remainder_degree].divide(lead)?;
         quotient[shift] = quotient[shift].add(&factor);
-        for (index, div_coeff) in normalized_divisor.iter().enumerate() {
-            if !div_coeff.is_zero() {
-                let term = factor.multiply(div_coeff);
-                remainder[shift + index] = remainder[shift + index].subtract(&term);
-            }
+        for (index, coefficient) in normalized_divisor.iter().enumerate().take(divisor_degree) {
+            remainder[shift + index] =
+                remainder[shift + index].subtract_product(&factor, coefficient);
         }
+        // The leading coefficient cancels by the exact definition of factor.
+        remainder[remainder_degree] = Rational::zero();
         remainder = polynomial_normalize(remainder);
     }
     Ok(PolynomialDivision {
@@ -665,7 +811,9 @@ fn context_cache() -> &'static Mutex<HashMap<usize, Arc<CachedContextData>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn build_cached_context_data(context: &Arc<CyclotomicContext>) -> ExactResult<Arc<CachedContextData>> {
+fn build_cached_context_data(
+    context: &Arc<CyclotomicContext>,
+) -> ExactResult<Arc<CachedContextData>> {
     if context.conductor < 1 {
         return fail("InvalidRootOfUnity", "conductor must be positive");
     }
@@ -780,7 +928,10 @@ pub struct Element {
 }
 
 impl Element {
-    pub(crate) fn from_reduced_slice(context: Arc<CyclotomicContext>, coeffs: Vec<Rational>) -> Self {
+    pub(crate) fn from_reduced_slice(
+        context: Arc<CyclotomicContext>,
+        coeffs: Vec<Rational>,
+    ) -> Self {
         debug_assert_eq!(coeffs.len(), context.degree);
         if coeffs.iter().all(Rational::is_zero) {
             let zero_coeffs = shared_zero_coeffs(context.degree);

@@ -20,6 +20,7 @@ pub use bond_orbit::{
 pub use solved_model::{
     FourierCoefficient, HamiltonianSymmetryVerification, SolvedBondModel, SolvedBondTerm,
     fourier_coefficients, reconstruct_solved_bond_model, verify_hamiltonian_symmetry,
+    verify_hamiltonian_symmetry_numerical,
 };
 
 use std::sync::Arc;

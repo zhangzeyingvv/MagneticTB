@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cyclotomic_nullspace::{Element, ExactError, ExactMatrix, ExactResult, multiply};
 use magnetictb_crystal_geometry::{PeriodicBondRecord, QuadraticReal};
-use magnetictb_linear_algebra::{add, conjugate_transpose, exact_matrix_equal, subtract};
+use magnetictb_linear_algebra::{add, conjugate_transpose, exact_matrix_equal};
 use magnetictb_symmetry::CompiledSeitzGroup;
 
 use crate::bond_orbit::integer_rotation;
@@ -55,6 +55,7 @@ impl SolvedBondTerm {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SolvedBondModel {
+    numerical_candidate: bool,
     block_dimensions: Vec<usize>,
     parameters_by_orbit: Vec<Vec<Element>>,
     representative_hoppings: Vec<ExactMatrix>,
@@ -62,6 +63,10 @@ pub struct SolvedBondModel {
 }
 
 impl SolvedBondModel {
+    #[must_use]
+    pub const fn is_numerical_candidate(&self) -> bool {
+        self.numerical_candidate
+    }
     #[must_use]
     pub fn block_dimensions(&self) -> &[usize] {
         &self.block_dimensions
@@ -108,6 +113,7 @@ impl FourierCoefficient {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HamiltonianSymmetryVerification {
+    numerical: bool,
     semilinear_gamma: Vec<bool>,
     unitary_gamma_commutator: Vec<Option<bool>>,
     fourier_covariance: Vec<bool>,
@@ -131,6 +137,15 @@ impl HamiltonianSymmetryVerification {
 
     #[must_use]
     pub fn verified(&self) -> bool {
+        !self.numerical && self.checks_passed()
+    }
+
+    #[must_use]
+    pub fn numerically_verified(&self) -> bool {
+        self.numerical && self.checks_passed()
+    }
+
+    fn checks_passed(&self) -> bool {
         self.semilinear_gamma.iter().all(|&value| value)
             && self
                 .unitary_gamma_commutator
@@ -169,12 +184,11 @@ pub fn reconstruct_solved_bond_model(
         .enumerate()
     {
         let (rows, columns) = constraint.dimensions();
-        let representative = reconstruct_rectangular_hopping(
-            &constraint.kernel().basis_matrix,
-            parameters,
-            rows,
-            columns,
-        )?;
+        let snapshot = constraint
+            .kernel()
+            .basis_matrix
+            .snapshot_for_propagation(site_actions[0][0].context())?;
+        let representative = reconstruct_rectangular_hopping(&snapshot, parameters, rows, columns)?;
         let directed_index = constraint.source_directed_orbit_indices()[0];
         let orbit = &directed.orbits()[directed_index];
         let representative_bond = &bonds[constraint.representative_bond_index()];
@@ -216,6 +230,10 @@ pub fn reconstruct_solved_bond_model(
         ));
     }
     Ok(SolvedBondModel {
+        numerical_candidate: constraints
+            .orbits()
+            .iter()
+            .any(|orbit| orbit.kernel().numerical_diagnostics.is_some()),
         block_dimensions: local_dimensions.to_vec(),
         parameters_by_orbit: parameters_by_orbit.to_vec(),
         representative_hoppings,
@@ -325,6 +343,36 @@ pub fn verify_hamiltonian_symmetry(
     symmetry: &CompiledSeitzGroup,
     representation_matrices: &[ExactMatrix],
 ) -> ExactResult<HamiltonianSymmetryVerification> {
+    if model.numerical_candidate {
+        return Err(ExactError::new(
+            "ApproximateResultNotExact",
+            "numerical Hamiltonians cannot receive exact symmetry certification",
+        ));
+    }
+    verify_symmetry_with_mode(model, symmetry, representation_matrices, false)
+}
+
+pub fn verify_hamiltonian_symmetry_numerical(
+    model: &SolvedBondModel,
+    symmetry: &CompiledSeitzGroup,
+    representation_matrices: &[ExactMatrix],
+) -> ExactResult<HamiltonianSymmetryVerification> {
+    verify_symmetry_with_mode(model, symmetry, representation_matrices, true)
+}
+
+fn verify_symmetry_with_mode(
+    model: &SolvedBondModel,
+    symmetry: &CompiledSeitzGroup,
+    representation_matrices: &[ExactMatrix],
+    numerical: bool,
+) -> ExactResult<HamiltonianSymmetryVerification> {
+    let equal = |left: &ExactMatrix, right: &ExactMatrix| -> ExactResult<bool> {
+        if numerical {
+            magnetictb_linear_algebra::numerical::numerical_matrix_equal(left, right)
+        } else {
+            Ok(exact_matrix_equal(left, right))
+        }
+    };
     if representation_matrices.len() != symmetry.group().order()
         || representation_matrices.is_empty()
     {
@@ -353,15 +401,14 @@ pub fn verify_hamiltonian_symmetry(
         let antiunitary = symmetry.operations()[operation].antiunitary();
         let transformed_gamma =
             propagate_hopping(&gamma, representation, representation, antiunitary)?;
-        gamma_semilinear.push(exact_matrix_equal(&transformed_gamma, &gamma));
+        gamma_semilinear.push(equal(&transformed_gamma, &gamma)?);
         if antiunitary {
             gamma_commutators.push(None);
         } else {
-            let commutator = subtract(
+            gamma_commutators.push(Some(equal(
                 &multiply(representation, &gamma)?,
                 &multiply(&gamma, representation)?,
-            )?;
-            gamma_commutators.push(Some(commutator.entries().iter().all(Element::is_zero)));
+            )?));
         }
         let rotation = integer_rotation(symmetry, operation)?;
         let mut operation_verified = true;
@@ -377,7 +424,7 @@ pub fn verify_hamiltonian_symmetry(
                 representation,
                 antiunitary,
             )?;
-            if !exact_matrix_equal(&transformed, expected) {
+            if !equal(&transformed, expected)? {
                 operation_verified = false;
                 break;
             }
@@ -385,6 +432,7 @@ pub fn verify_hamiltonian_symmetry(
         covariance.push(operation_verified);
     }
     Ok(HamiltonianSymmetryVerification {
+        numerical,
         semilinear_gamma: gamma_semilinear,
         unitary_gamma_commutator: gamma_commutators,
         fourier_covariance: covariance,

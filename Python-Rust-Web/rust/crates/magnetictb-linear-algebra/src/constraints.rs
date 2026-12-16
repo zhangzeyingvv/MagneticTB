@@ -3,11 +3,55 @@ use crate::matrix::{
     block_matrix_2x2, conjugate, exact_hermitian_matrix, exact_square_matrix, kronecker,
     real_and_imaginary_parts, scale, subtract, transpose,
 };
+use crate::numerical::{ApproximateMatrix, NumericalDiagnostics, numerical_reconstruction};
 use cyclotomic_nullspace::{
     CommonKernelResult, CompiledProblem, Element, ExactError, ExactMatrix, ExactResult,
     SparseExactRow, common_kernel, common_kernel_sparse, null_space, sparse_rank, vertical_stack,
 };
 use std::sync::Arc;
+
+/// Numerical candidates cannot implicitly coerce to an exact matrix.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KernelMatrix {
+    Exact(ExactMatrix),
+    Numerical(ApproximateMatrix),
+}
+
+impl KernelMatrix {
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        match self {
+            Self::Exact(m) => m.rows(),
+            Self::Numerical(m) => m.rows(),
+        }
+    }
+    #[must_use]
+    pub fn columns(&self) -> usize {
+        match self {
+            Self::Exact(m) => m.columns(),
+            Self::Numerical(m) => m.columns(),
+        }
+    }
+    pub fn as_exact(&self) -> ExactResult<&ExactMatrix> {
+        match self {
+            Self::Exact(m) => Ok(m),
+            Self::Numerical(_) => Err(ExactError::new(
+                "ApproximateResultNotExact",
+                "numerical kernel candidates are not exact matrices",
+            )),
+        }
+    }
+    /// Deliberate snapshot transport; the caller must propagate numerical provenance.
+    pub fn snapshot_for_propagation(
+        &self,
+        context: &Arc<cyclotomic_nullspace::CyclotomicContext>,
+    ) -> ExactResult<ExactMatrix> {
+        match self {
+            Self::Exact(m) => Ok(m.clone()),
+            Self::Numerical(m) => m.snapshot_for_numerical_propagation(context),
+        }
+    }
+}
 
 fn dimension_error(detail: impl Into<String>) -> ExactError {
     ExactError::new("DimensionMismatch", detail)
@@ -384,7 +428,10 @@ pub fn compile_rectangular_sparse_constraint_blocks(
             ));
         }
         blocks.push(sparse_rectangular_generator_rows(
-            columns, entry_count, left, right,
+            columns,
+            entry_count,
+            left,
+            right,
         )?);
     }
     for operation in operations {
@@ -431,6 +478,12 @@ pub fn solve_rectangular_constraint_kernel(
     validation_level: ConstraintValidationLevel,
     retain_dense_blocks: bool,
 ) -> ExactResult<ConstraintKernelResult> {
+    if validation_level == ConstraintValidationLevel::Numerical {
+        return Err(ExactError::new(
+            "InvalidValidationLevel",
+            "Numerical is output metadata, not a validation option",
+        ));
+    }
     if method != ConstraintKernelMethod::SparseIncremental {
         let blocks =
             compile_rectangular_constraint_blocks(rows, columns, operations, continuous_pair)?;
@@ -453,12 +506,8 @@ pub fn solve_rectangular_constraint_kernel(
         }
         return Ok(solved);
     }
-    let (context, coordinate_dimension, sparse_blocks) = compile_rectangular_sparse_constraint_blocks(
-        rows,
-        columns,
-        operations,
-        continuous_pair,
-    )?;
+    let (context, coordinate_dimension, sparse_blocks) =
+        compile_rectangular_sparse_constraint_blocks(rows, columns, operations, continuous_pair)?;
     let result = common_kernel_sparse(&context, coordinate_dimension, &sparse_blocks)?;
     let residual_computed = validation_level != ConstraintValidationLevel::None;
     let exact_residual_verified = residual_computed && result.exact_residual_verified;
@@ -474,19 +523,12 @@ pub fn solve_rectangular_constraint_kernel(
     };
     let rank_nullity_verified = rank_nullity_checked
         && independent_rank.checked_add(result.nullity) == Some(coordinate_dimension);
-    let verified = match validation_level {
-        ConstraintValidationLevel::None => true,
-        ConstraintValidationLevel::Basic => exact_residual_verified,
-        ConstraintValidationLevel::Full => {
-            exact_residual_verified && independent_verified && rank_nullity_verified
-        }
-    };
-    if !verified {
-        return Err(ExactError::new(
-            "VerificationFailure",
-            "exact constraint-kernel certification failed",
-        ));
-    }
+    verify_exact_kernel(
+        validation_level,
+        exact_residual_verified,
+        independent_verified,
+        rank_nullity_verified,
+    )?;
     let (constraint_blocks, constraint_matrix, residual) = if retain_dense_blocks {
         let blocks =
             compile_rectangular_constraint_blocks(rows, columns, operations, continuous_pair)?;
@@ -510,8 +552,8 @@ pub fn solve_rectangular_constraint_kernel(
         iteration_nullities: result.iteration_nullities,
         constraint_blocks,
         constraint_matrix,
-        nullspace_rows: result.nullspace_rows,
-        basis_matrix: result.basis_matrix,
+        nullspace_rows: KernelMatrix::Exact(result.nullspace_rows),
+        basis_matrix: KernelMatrix::Exact(result.basis_matrix),
         rank: independent_rank,
         nullity: result.nullity,
         residual,
@@ -523,6 +565,7 @@ pub fn solve_rectangular_constraint_kernel(
         residual_computed,
         independent_checked,
         rank_nullity_checked,
+        numerical_diagnostics: None,
     })
 }
 
@@ -546,8 +589,8 @@ pub struct ConstraintKernelResult {
     pub iteration_nullities: Vec<usize>,
     pub constraint_blocks: Vec<ExactMatrix>,
     pub constraint_matrix: ExactMatrix,
-    pub nullspace_rows: ExactMatrix,
-    pub basis_matrix: ExactMatrix,
+    pub nullspace_rows: KernelMatrix,
+    pub basis_matrix: KernelMatrix,
     pub rank: usize,
     pub nullity: usize,
     pub residual: ExactMatrix,
@@ -559,6 +602,7 @@ pub struct ConstraintKernelResult {
     pub residual_computed: bool,
     pub independent_checked: bool,
     pub rank_nullity_checked: bool,
+    pub numerical_diagnostics: Option<NumericalDiagnostics>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -567,6 +611,7 @@ pub enum ConstraintKernelMethod {
     Iterative,
     Stacked,
     Cyclotomic,
+    NumericalReconstruction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -574,6 +619,32 @@ pub enum ConstraintValidationLevel {
     None,
     Basic,
     Full,
+    Numerical,
+}
+
+fn verify_exact_kernel(
+    validation_level: ConstraintValidationLevel,
+    exact_residual_verified: bool,
+    independent_verified: bool,
+    rank_nullity_verified: bool,
+) -> ExactResult<()> {
+    let verified = match validation_level {
+        ConstraintValidationLevel::None => true,
+        ConstraintValidationLevel::Basic => exact_residual_verified,
+        ConstraintValidationLevel::Full => {
+            exact_residual_verified && independent_verified && rank_nullity_verified
+        }
+        ConstraintValidationLevel::Numerical => {
+            unreachable!("numerical results bypass exact certification")
+        }
+    };
+    if !verified {
+        return Err(ExactError::new(
+            "VerificationFailure",
+            "exact constraint-kernel certification failed",
+        ));
+    }
+    Ok(())
 }
 
 fn constraint_result(
@@ -605,26 +676,19 @@ fn constraint_result(
     };
     let rank_nullity_verified = rank_nullity_checked
         && independent_rank.checked_add(result.nullity) == Some(coordinate_dimension);
-    let verified = match validation_level {
-        ConstraintValidationLevel::None => true,
-        ConstraintValidationLevel::Basic => exact_residual_verified,
-        ConstraintValidationLevel::Full => {
-            exact_residual_verified && independent_verified && rank_nullity_verified
-        }
-    };
-    if !verified {
-        return Err(ExactError::new(
-            "VerificationFailure",
-            "exact constraint-kernel certification failed",
-        ));
-    }
+    verify_exact_kernel(
+        validation_level,
+        exact_residual_verified,
+        independent_verified,
+        rank_nullity_verified,
+    )?;
     Ok(ConstraintKernelResult {
         coordinate_dimension,
         iteration_nullities: result.iteration_nullities,
         constraint_blocks: blocks.to_vec(),
         constraint_matrix,
-        nullspace_rows: result.nullspace_rows,
-        basis_matrix: result.basis_matrix,
+        nullspace_rows: KernelMatrix::Exact(result.nullspace_rows),
+        basis_matrix: KernelMatrix::Exact(result.basis_matrix),
         rank: independent_rank,
         nullity: result.nullity,
         residual,
@@ -636,6 +700,7 @@ fn constraint_result(
         residual_computed,
         independent_checked,
         rank_nullity_checked,
+        numerical_diagnostics: None,
     })
 }
 
@@ -667,6 +732,23 @@ pub fn solve_constraint_kernel_with_method(
     )
 }
 
+fn nonzero_constraint_rows(matrix: &ExactMatrix) -> Vec<SparseExactRow> {
+    // The caller checks the column count is the positive coordinate dimension.
+    matrix
+        .entries()
+        .chunks_exact(matrix.columns())
+        .filter_map(|entries| {
+            let row: SparseExactRow = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, element)| !element.is_zero())
+                .map(|(column, element)| (column, element.clone()))
+                .collect();
+            (!row.is_empty()).then_some(row)
+        })
+        .collect()
+}
+
 pub fn solve_constraint_kernel_with_options(
     context: &Arc<cyclotomic_nullspace::CyclotomicContext>,
     blocks: &[ExactMatrix],
@@ -684,6 +766,42 @@ pub fn solve_constraint_kernel_with_options(
             ));
         }
     }
+    if method == ConstraintKernelMethod::NumericalReconstruction {
+        if validation_level != ConstraintValidationLevel::Basic {
+            return Err(ExactError::new(
+                "IncompatibleOptions",
+                "NumericalReconstruction requires ValidationLevel Basic; results are marked Numerical, not exact",
+            ));
+        }
+        let numerical = numerical_reconstruction(context, blocks, coordinate_dimension)?;
+        let nullity = numerical.basis_matrix.columns();
+        return Ok(ConstraintKernelResult {
+            coordinate_dimension,
+            iteration_nullities: numerical.iteration_nullities,
+            constraint_blocks: blocks.to_vec(),
+            constraint_matrix: assemble_constraint_matrix(context, blocks, coordinate_dimension)?,
+            nullspace_rows: KernelMatrix::Numerical(numerical.nullspace_rows),
+            basis_matrix: KernelMatrix::Numerical(numerical.basis_matrix),
+            rank: coordinate_dimension - nullity,
+            nullity,
+            residual: ExactMatrix::zero(context, 0, nullity)?,
+            exact_residual_verified: false,
+            independent_verified: false,
+            rank_nullity_verified: false,
+            method,
+            validation_level: ConstraintValidationLevel::Numerical,
+            residual_computed: false,
+            independent_checked: false,
+            rank_nullity_checked: false,
+            numerical_diagnostics: Some(numerical.diagnostics),
+        });
+    }
+    if validation_level == ConstraintValidationLevel::Numerical {
+        return Err(ExactError::new(
+            "InvalidValidationLevel",
+            "Numerical is output metadata, not an exact validation option",
+        ));
+    }
     let problem = CompiledProblem {
         context: Arc::clone(context),
         coordinate_dimension,
@@ -691,26 +809,7 @@ pub fn solve_constraint_kernel_with_options(
     };
     let result = match method {
         ConstraintKernelMethod::SparseIncremental => {
-            let sparse_blocks: Vec<Vec<SparseExactRow>> = blocks
-                .iter()
-                .map(|matrix| {
-                    let mut rows = Vec::new();
-                    for r in 0..matrix.rows() {
-                        let offset = r * matrix.columns();
-                        let mut row = Vec::new();
-                        for c in 0..matrix.columns() {
-                            let elem = &matrix.entries()[offset + c];
-                            if !elem.is_zero() {
-                                row.push((c, elem.clone()));
-                            }
-                        }
-                        if !row.is_empty() {
-                            rows.push(row);
-                        }
-                    }
-                    rows
-                })
-                .collect();
+            let sparse_blocks: Vec<_> = blocks.iter().map(nonzero_constraint_rows).collect();
             common_kernel_sparse(context, coordinate_dimension, &sparse_blocks)?
         }
         ConstraintKernelMethod::Iterative => common_kernel(&problem)?,
@@ -735,6 +834,9 @@ pub fn solve_constraint_kernel_with_options(
                 nullity: kernel.nullity,
                 exact_residual_verified: kernel.exact_residual_verified,
             }
+        }
+        ConstraintKernelMethod::NumericalReconstruction => {
+            unreachable!("handled before exact solver dispatch")
         }
     };
     constraint_result(
@@ -782,7 +884,12 @@ pub fn stabilizer_constraint_matrix(actions: &[ExactMatrix]) -> ExactResult<Exac
 pub fn invariant_basis(actions: &[ExactMatrix]) -> ExactResult<ExactMatrix> {
     let dimension = validate_actions(actions)?;
     let blocks = stabilizer_blocks(actions)?;
-    Ok(solve_constraint_kernel(actions[0].context(), &blocks, dimension)?.basis_matrix)
+    Ok(
+        solve_constraint_kernel(actions[0].context(), &blocks, dimension)?
+            .basis_matrix
+            .as_exact()?
+            .clone(),
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -920,7 +1027,10 @@ mod tests {
             ConstraintKernelMethod::Cyclotomic,
         )
         .expect("cyclotomic kernel");
-        assert_eq!(sparse_incremental.method, ConstraintKernelMethod::SparseIncremental);
+        assert_eq!(
+            sparse_incremental.method,
+            ConstraintKernelMethod::SparseIncremental
+        );
         assert_eq!(iterative.method, ConstraintKernelMethod::Iterative);
         assert_eq!(stacked.method, ConstraintKernelMethod::Stacked);
         assert_eq!(cyclotomic.method, ConstraintKernelMethod::Cyclotomic);
@@ -1158,7 +1268,13 @@ mod tests {
                 sparse.constraint_blocks.len(),
                 if retain { dense_blocks.len() } else { 0 }
             );
-            assert_basis_satisfies_constraints(&sparse.basis_matrix, 2, 2, &ops, Some((&sy, &sy)));
+            assert_basis_satisfies_constraints(
+                sparse.basis_matrix.as_exact().unwrap(),
+                2,
+                2,
+                &ops,
+                Some((&sy, &sy)),
+            );
 
             for dense_method in [
                 ConstraintKernelMethod::Iterative,
@@ -1220,9 +1336,15 @@ mod tests {
                     3,
                     3,
                     vec![
-                        z8.clone(), zero.clone(), zero.clone(),
-                        zero.clone(), minus_i.clone(), zero.clone(),
-                        zero.clone(), zero.clone(), one.clone(),
+                        z8.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        minus_i.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        one.clone(),
                     ],
                 )
                 .expect("rect right"),
@@ -1242,9 +1364,15 @@ mod tests {
                     3,
                     3,
                     vec![
-                        one.clone(), zero.clone(), zero.clone(),
-                        zero.clone(), minus_one.clone(), zero.clone(),
-                        zero.clone(), zero.clone(), one.clone(),
+                        one.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        minus_one.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        one.clone(),
                     ],
                 )
                 .expect("rect right 2"),
@@ -1275,9 +1403,18 @@ mod tests {
         .expect("rect sparse solve");
         assert_eq!(rect_sparse.basis_matrix, rect_dense.basis_matrix);
         assert_eq!(rect_sparse.rank, rect_dense.rank);
-        assert_eq!(rect_sparse.iteration_nullities, rect_dense.iteration_nullities);
+        assert_eq!(
+            rect_sparse.iteration_nullities,
+            rect_dense.iteration_nullities
+        );
         assert_eq!(rect_sparse.constraint_blocks.len(), rect_dense_blocks.len());
-        assert_basis_satisfies_constraints(&rect_sparse.basis_matrix, 2, 3, &rect_ops, None);
+        assert_basis_satisfies_constraints(
+            rect_sparse.basis_matrix.as_exact().unwrap(),
+            2,
+            3,
+            &rect_ops,
+            None,
+        );
 
         // Non-real element in a conductor not divisible by 4 must fail cleanly.
         let ctx3 = make_context(3, 8).expect("ctx3");
@@ -1351,7 +1488,10 @@ mod tests {
         let stacked_empty =
             crate::matrix::block_matrix_2x2(&half_tall, &half_tall, &half_tall, &half_tall)
                 .expect("2x2 empty tall");
-        assert_eq!((stacked_empty.rows(), stacked_empty.columns()), (usize::MAX - 1, 0));
+        assert_eq!(
+            (stacked_empty.rows(), stacked_empty.columns()),
+            (usize::MAX - 1, 0)
+        );
 
         for method in [
             ConstraintKernelMethod::SparseIncremental,

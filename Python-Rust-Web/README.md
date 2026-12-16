@@ -8,13 +8,13 @@ MagneticTB constructs symmetry-constrained tight-binding Hamiltonians from a lat
 - **Python** provides the user-facing API without reimplementing the Rust mathematics.
 - **Web** is installed with the Python package and provides a local browser interface.
 
-The current package version is `0.1.0` and requires CPython 3.9 or newer. See the [Python user guide](docs/user-guide/web/index.html) for the web documentation.
+The source version is `0.2.0` and requires CPython 3.9 or newer. See the [Python user guide](docs/user-guide/web/index.html) for the web documentation.
 
 ## Install a wheel (recommended)
 
 Most users only need Python and a matching wheel. Rust, Cargo, and compiler tools are not required.
 
-`PLATFORM` below is a placeholder. Replace it with the platform tag in the actual wheel filename.
+The examples use version `0.2.0` and a placeholder platform tag. Replace the entire `.whl` filename with the name of the file you downloaded.
 
 Installing the wheel installs both the Python API and the Web runtime dependencies. No separate installation option is needed.
 
@@ -23,7 +23,7 @@ macOS / Linux / WSL:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install ./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+.venv/bin/python -m pip install ./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 Windows PowerShell:
@@ -31,7 +31,7 @@ Windows PowerShell:
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install --upgrade pip
-.venv\Scripts\python.exe -m pip install .\magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+.venv\Scripts\python.exe -m pip install .\magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 Verify the installation on macOS / Linux / WSL:
@@ -58,7 +58,7 @@ conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
 
 # Install the Python API and Web dependencies together; no Rust is needed.
-python -m pip install "./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl"
+python -m pip install "./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl"
 python -c "import magnetictb; print(magnetictb.__version__)"
 
 # Start the local Web interface.
@@ -190,7 +190,7 @@ Verify the installation:
 The expected output is:
 
 ```text
-0.1.0
+0.2.0
 ```
 
 ### 3. Windows PowerShell
@@ -243,7 +243,7 @@ From the `python/` directory, using the virtual environment created above:
 The wheel is written to `python/dist/`. Its filename contains operating-system, CPU-architecture, and ABI tags, for example:
 
 ```text
-magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 The wheel contains the compiled Rust crate code and the Web static assets. A wheel user does not need Rust, Cargo, or maturin, but the wheel must match the user's operating system and CPU architecture.

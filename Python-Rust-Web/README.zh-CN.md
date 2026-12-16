@@ -8,13 +8,13 @@ MagneticTB 根据晶格、Wyckoff 位置、磁空间群和局域轨道，构造�
 - **Python** 提供用户接口，不重复实现 Rust 数学算法。
 - **Web** 随 Python 包一起安装，在本机浏览器中提供图形界面。
 
-当前包版本为 `0.1.0`，要求 CPython 3.9 或更高版本。详细使用方法见 [Python 网页帮助](docs/user-guide/web/index.html)。
+当前源码版本为 `0.2.0`，要求 CPython 3.9 或更高版本。详细使用方法见 [Python 网页帮助](docs/user-guide/web/index.html)。
 
 ## 安装 wheel（推荐）
 
 普通用户只需 Python 和匹配的 wheel，不需要安装 Rust、Cargo 或系统编译工具。
 
-下面的 `PLATFORM` 是占位符，请替换为实际 wheel 文件名中的平台标记。
+以下示例使用版本号 `0.2.0` 和平台占位符 `PLATFORM`。安装时请将整个 `.whl` 文件名替换为实际下载的文件名。
 
 安装 wheel 时会一次装好 Python 接口和 Web 运行依赖，无需选择额外安装选项。
 
@@ -23,7 +23,7 @@ macOS / Linux / WSL：
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install ./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+.venv/bin/python -m pip install ./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 Windows PowerShell：
@@ -31,7 +31,7 @@ Windows PowerShell：
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install --upgrade pip
-.venv\Scripts\python.exe -m pip install .\magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+.venv\Scripts\python.exe -m pip install .\magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 安装完成后检查。macOS / Linux / WSL：
@@ -58,7 +58,7 @@ conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
 
 # 一次安装 Python 接口和 Web 依赖，不需要 Rust。
-python -m pip install "./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl"
+python -m pip install "./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl"
 python -c "import magnetictb; print(magnetictb.__version__)"
 
 # 启动本地网页。
@@ -190,7 +190,7 @@ python3 -m venv .venv
 应输出：
 
 ```text
-0.1.0
+0.2.0
 ```
 
 ### 3. Windows PowerShell
@@ -243,7 +243,7 @@ python -m maturin develop --release --locked
 生成的 wheel 位于 `python/dist/`。文件名包含操作系统、CPU 架构和 ABI 标记，例如：
 
 ```text
-magnetictb-0.1.0-cp39-abi3-PLATFORM.whl
+magnetictb-0.2.0-cp39-abi3-PLATFORM.whl
 ```
 
 wheel 已包含编译后的 Rust crate 代码和 Web 静态资源。安装 wheel 的普通用户不需要 Rust、Cargo 或 maturin；但 wheel 必须与用户的操作系统和 CPU 架构匹配。

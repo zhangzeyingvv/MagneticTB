@@ -18,6 +18,7 @@ from typing import Any, Dict, Literal, Optional, Tuple, Union
 
 from .core_bindings import geometry
 from .errors import ExactError, ModelError
+from .numerical import NumericalCoefficient
 
 from .linear_algebra import (
     CyclotomicElement,
@@ -121,7 +122,7 @@ class HamiltonianBasisTerm:
     representative_hoppings: Tuple[ExactMatrix, ...]
     fourier_coefficients: Tuple[Tuple[Tuple[QuadraticNumber, ...], ExactMatrix], ...]
     gamma_hamiltonian: ExactMatrix
-    verified: bool
+    verified: Optional[bool]
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,7 @@ class HamiltonianTerm:
         Tuple[Tuple[PhaseCoordinate, ...], ExactMatrix], ...
     ]
     gamma_hamiltonian: ExactMatrix
-    verified: bool
+    verified: Optional[bool]
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,8 @@ def _phase_coordinate_is_zero(value: PhaseCoordinate) -> bool:
 
 
 def _format_cyclotomic(value: CyclotomicElement) -> str:
+    if isinstance(value, NumericalCoefficient):
+        return str(value)
     if all(coefficient == 0 for coefficient in value.coefficients[1:]):
         return str(value.coefficients[0])
     rendered = str(value)
@@ -176,6 +179,11 @@ class HamiltonianExpression:
     """One immutable Rust-generated symbolic matrix element of ``H(k)``."""
 
     contributions: Tuple[HamiltonianMatrixContribution, ...]
+    numerical_provenance: Optional[Mapping[str, Any]] = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.numerical_provenance is not None:
+            object.__setattr__(self, "numerical_provenance", _freeze_json(self.numerical_provenance))
 
     def __bool__(self) -> bool:
         return bool(self.contributions)
@@ -212,7 +220,7 @@ class HamiltonianExpression:
         return str(self)
 
     def to_dict(self) -> list[dict[str, Any]]:
-        return [
+        entries = [
             {
                 "parameter": contribution.parameter_name,
                 "displacement": [
@@ -222,6 +230,10 @@ class HamiltonianExpression:
             }
             for contribution in self.contributions
         ]
+        if self.numerical_provenance is not None:
+            return {"kind": "approximate_hamiltonian_expression", "contributions": entries,
+                    "exact_verified": False, "numerical_provenance": _thaw_json(self.numerical_provenance)}
+        return entries
 
 
 @dataclass(frozen=True)
@@ -232,7 +244,7 @@ class Hamiltonian:
     shells: Tuple[int, ...]
     terms: Tuple[HamiltonianTerm, ...]
     matrix: Tuple[Tuple[HamiltonianExpression, ...], ...]
-    covariance_verified: bool
+    covariance_verified: Optional[bool]
     model_identity_sha256: str
     field: ExactField
     gauge: Mapping[str, Any]
@@ -247,6 +259,22 @@ class Hamiltonian:
 
     def __len__(self) -> int:
         return self.shape[0]
+
+    @property
+    def numerical_provenance(self) -> Optional[Mapping[str, Any]]:
+        return self._raw.get("numerical_provenance")
+
+    @property
+    def exact_verified(self) -> Optional[bool]:
+        return False if self.numerical_provenance is not None else self.covariance_verified
+
+    @property
+    def numerical_verified(self) -> bool:
+        return self._raw.get("numerical_verified") is True
+
+    @property
+    def validation_level(self) -> str:
+        return str(self._raw.get("validation_level", "Basic"))
 
     def __iter__(self):
         return iter(self.matrix)
@@ -341,7 +369,7 @@ class Hamiltonian:
     def to_dict(self) -> Dict[str, Any]:
         """Return the readable exact Fourier structure without canonical tags."""
 
-        return {
+        output = {
             "shape": list(self.shape),
             "shells": list(self.shells),
             "parameter_names": list(self.parameter_names),
@@ -375,6 +403,10 @@ class Hamiltonian:
             "covariance_verified": self.covariance_verified,
             "model_identity_sha256": self.model_identity_sha256,
         }
+        if self.numerical_provenance is not None:
+            output.update(exact_verified=False, numerical_verified=self.numerical_verified,
+                          validation_level="Numerical", numerical_provenance=_thaw_json(self.numerical_provenance))
+        return output
 
     def to_canonical_dict(self) -> Dict[str, Any]:
         """Return the Rust-owned canonical Hamiltonian AST."""
@@ -389,11 +421,27 @@ class HamiltonianSpace:
     parameters: Tuple[HamiltonianParameter, ...]
     bonds: Tuple[BondRecord, ...]
     basis: Tuple[HamiltonianBasisTerm, ...]
-    covariance_verified: bool
+    covariance_verified: Optional[bool]
     _raw: Mapping[str, Any] = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_raw", _freeze_json(self._raw))
+
+    @property
+    def numerical_provenance(self) -> Optional[Mapping[str, Any]]:
+        return self._raw.get("numerical_provenance")
+
+    @property
+    def exact_verified(self) -> Optional[bool]:
+        return False if self.numerical_provenance is not None else self.covariance_verified
+
+    @property
+    def numerical_verified(self) -> bool:
+        return self._raw.get("numerical_verified") is True
+
+    @property
+    def validation_level(self) -> str:
+        return str(self._raw.get("validation_level", "Basic"))
 
     @property
     def parameter_names(self) -> Tuple[str, ...]:
@@ -423,7 +471,7 @@ class HamiltonianSpace:
     def to_dict(self) -> Dict[str, Any]:
         """Return a user-facing structure without binding serialization tags."""
 
-        return {
+        output = {
             "shell": self.shell,
             "parameter_names": list(self.parameter_names),
             "parameters": [
@@ -460,6 +508,10 @@ class HamiltonianSpace:
             ],
             "covariance_verified": self.covariance_verified,
         }
+        if self.numerical_provenance is not None:
+            output.update(exact_verified=False, numerical_verified=self.numerical_verified,
+                          validation_level="Numerical", numerical_provenance=_thaw_json(self.numerical_provenance))
+        return output
 
     def to_canonical_dict(self) -> Dict[str, Any]:
         """Return the advanced Rust binding payload for reproducibility."""
@@ -471,6 +523,8 @@ class HamiltonianSpace:
 def _encode_symbolic_matrix_entries(
     matrix: Sequence[Sequence[HamiltonianExpression]],
 ) -> list[list[list[Dict[str, Any]]]]:
+    if any(cell.numerical_provenance is not None for row in matrix for cell in row):
+        raise ModelError("ApproximateResultNotExact", "this exact symbolic-matrix endpoint cannot accept numerical candidates")
     return [
         [
             [
@@ -512,8 +566,13 @@ def _decode_bond(shell: int, index: int, value: Mapping[str, Any]) -> BondRecord
 
 
 def _decode_hamiltonian(value: Mapping[str, Any]) -> Hamiltonian:
-    if value.get("schema") != "magnetictb.symbolic_hamiltonian.v1":
+    if value.get("schema") not in ("magnetictb.symbolic_hamiltonian.v1", "magnetictb.numerical_hamiltonian.v1"):
         raise RuntimeError("Rust returned an unsupported Hamiltonian schema")
+    provenance = value.get("numerical_provenance")
+    if value.get("schema") == "magnetictb.numerical_hamiltonian.v1" and (
+        provenance is None or value.get("exact_verified") is not False or value.get("numerical_verified") is not True
+    ):
+        raise RuntimeError("Rust returned a numerical Hamiltonian without verification provenance")
     field_spec = _field_from_context(value["field_context"])
     terms = []
     for raw_term in value["terms"]:
@@ -537,7 +596,7 @@ def _decode_hamiltonian(value: Mapping[str, Any]) -> Hamiltonian:
                 gamma_hamiltonian=_decode_matrix(
                     raw_term["gamma_hamiltonian"], field_spec
                 ),
-                verified=bool(raw_term["verified"]),
+                verified=raw_term["verified"],
             )
         )
     matrix = tuple(
@@ -555,7 +614,8 @@ def _decode_hamiltonian(value: Mapping[str, Any]) -> Hamiltonian:
                         ),
                     )
                     for contribution in cell
-                )
+                ),
+                numerical_provenance=provenance,
             )
             for cell in row
         )
@@ -569,7 +629,7 @@ def _decode_hamiltonian(value: Mapping[str, Any]) -> Hamiltonian:
         shells=tuple(int(item) for item in value["shells"]),
         terms=tuple(terms),
         matrix=matrix,
-        covariance_verified=bool(value["covariance_verified"]),
+        covariance_verified=value["covariance_verified"],
         model_identity_sha256=str(value["model_identity_sha256"]),
         field=field_spec,
         gauge=value["gauge"],

@@ -1175,10 +1175,13 @@ fn explicit_block_model_results(
             })
             .collect()
     };
-    let compact = request
-        .get("compact_matrices")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Only exact candidates have a compact cyclotomic representation.
+    // Numerical snapshots require their own explicitly marked wire format.
+    let compact = kernel_method != ConstraintKernelMethod::NumericalReconstruction
+        && request
+            .get("compact_matrices")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     let common_value = json!({
         "field_context": context_to_json(&context),
         "model_lattice": request.get("basis_lattice").unwrap_or(required(request, "lattice")?).clone(),
@@ -1208,8 +1211,11 @@ fn explicit_block_model_results(
             .map(|matrix| serialize_matrix(matrix, compact)).collect::<Vec<_>>(),
     });
     let common = object(&common_value)?.clone();
-    let identity_sha256 =
-        streaming_model_identity_sha256(&context, &common, representation.representation_matrices())?;
+    let identity_sha256 = streaming_model_identity_sha256(
+        &context,
+        &common,
+        representation.representation_matrices(),
+    )?;
 
     shell_indices
         .iter()
@@ -1330,6 +1336,20 @@ fn explicit_block_model_results(
                 hamiltonian["model_identity_sha256"].clone(),
             );
             result.insert("hamiltonian".to_owned(), hamiltonian);
+            if kernel_method == ConstraintKernelMethod::NumericalReconstruction {
+                let diagnostics=constraints.orbits().iter().map(|orbit| {
+                    orbit.kernel().numerical_diagnostics.as_ref().map(crate::linear_algebra_boundary::numerical_metadata)
+                        .ok_or_else(|| ExactError::new("InvalidNumericalProvenance","numeric constraint is missing its verification"))
+                }).collect::<ExactResult<Vec<_>>>()?;
+                let mut provenance=numerical_provenance_base();
+                provenance["constraint_orbits"]=json!(diagnostics);
+                mark_numerical_hamiltonian(&context,result.get_mut("hamiltonian").expect("Hamiltonian inserted"),provenance.clone())?;
+                // Input representations remain exact; only the newly solved candidates are marked.
+                mark_numerical_payload(&context,&mut result.get_mut("parameter_space").expect("space inserted")["parameter_basis_solutions"])?;
+                result.insert("numerical_provenance".to_owned(),provenance);
+                result.insert("exact_verified".to_owned(),json!(false));
+                result.insert("numerical_verified".to_owned(),json!(true));
+            }
             Ok(Value::Object(result))
         })
         .collect()

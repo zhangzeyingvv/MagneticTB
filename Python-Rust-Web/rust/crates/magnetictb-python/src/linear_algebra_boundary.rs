@@ -75,20 +75,68 @@ fn dimensions(request: &Map<String, Value>) -> ExactResult<(usize, usize)> {
     Ok((rows, columns))
 }
 
-fn kernel_to_json(result: &ConstraintKernelResult) -> Value {
+pub(crate) fn kernel_matrix_to_json(matrix: &magnetictb_linear_algebra::KernelMatrix) -> Value {
+    match matrix {
+        magnetictb_linear_algebra::KernelMatrix::Exact(matrix) => matrix_to_json(matrix),
+        magnetictb_linear_algebra::KernelMatrix::Numerical(matrix) => json!({
+            "kind":"approximate_matrix", "rows":matrix.rows(), "columns":matrix.columns(),
+            "entries":matrix.decimal_entries().iter().map(|(re,im)| json!({"kind":"approximate_complex_decimal","real":re,"imaginary":im,"precision":50})).collect::<Vec<_>>(),
+            "exact_verified":false, "numerical_verified":true,
+            "source":"NumericalReconstruction"
+        }),
+    }
+}
+
+pub(crate) fn numerical_metadata(
+    diagnostics: &magnetictb_linear_algebra::numerical::NumericalDiagnostics,
+) -> Value {
+    json!({
+        "kind":"numerical_reconstruction_provenance", "validation_level":"Numerical",
+        "exact_verified":false, "numerical_verified":true,
+        "working_precision":50, "verification_precision":70,
+        "working_binary_bits":diagnostics.working_binary_bits,"verification_binary_bits":256,
+        "attempted_working_bits":diagnostics.attempted_working_bits,
+        "working_precision_schedule_bits":magnetictb_linear_algebra::numerical::WORK_PRECISION_SCHEDULE,
+        "effective_precision_guard":"1e-30",
+        "svd_input_cleaned_entries":diagnostics.svd_input_cleaned_entries,
+        "qr_input_cleaned_entries":diagnostics.qr_input_cleaned_entries,
+        "svd_quality":diagnostics.svd_quality,"qr_quality":diagnostics.qr_quality,
+        "warnings":diagnostics.warnings,
+        "tolerance":"1e-25", "time_limit_seconds":30,
+        "reconstruction_status":"NumericallyValidatedDecimalCandidate",
+        "algebraic_recognition":false,
+        "relative_residuals":diagnostics.relative_residuals,
+        "projector_distance":diagnostics.projector_distance,
+        "candidate_numerical_rank":diagnostics.candidate_numerical_rank,
+        "kernel_algorithm":"IterativeSVD",
+        "svd_implementation":"FullRightOneSidedJacobi",
+        "basis_normalization":"ColumnPivotedHouseholderQR",
+        "normalization_coordinate_indices":diagnostics.normalization_coordinate_indices,
+        "coordinate_index_base":0,
+        "iteration_singular_value_cutoffs":diagnostics.iteration_singular_value_cutoffs,
+        "svd_sweeps":diagnostics.svd_sweeps,
+        "svd_relative_column_correlation_tolerances":["1e-40","1e-60"],
+        "svd_max_sweeps":64,
+        "warning":magnetictb_linear_algebra::numerical::NUMERICAL_WARNING
+    })
+}
+
+pub(crate) fn kernel_to_json(result: &ConstraintKernelResult) -> Value {
     let method = match result.method {
         ConstraintKernelMethod::SparseIncremental => "SparseIncremental",
         ConstraintKernelMethod::Iterative => "Iterative",
         ConstraintKernelMethod::Stacked => "Stacked",
         ConstraintKernelMethod::Cyclotomic => "Cyclotomic",
+        ConstraintKernelMethod::NumericalReconstruction => "NumericalReconstruction",
     };
     let validation = match result.validation_level {
         ConstraintValidationLevel::None => "None",
         ConstraintValidationLevel::Basic => "Basic",
         ConstraintValidationLevel::Full => "Full",
+        ConstraintValidationLevel::Numerical => "Numerical",
     };
     let verified = match result.validation_level {
-        ConstraintValidationLevel::None => None,
+        ConstraintValidationLevel::None | ConstraintValidationLevel::Numerical => None,
         ConstraintValidationLevel::Basic => Some(result.exact_residual_verified),
         ConstraintValidationLevel::Full => Some(
             result.exact_residual_verified
@@ -96,13 +144,13 @@ fn kernel_to_json(result: &ConstraintKernelResult) -> Value {
                 && result.rank_nullity_verified,
         ),
     };
-    json!({
+    let mut output = json!({
         "coordinate_dimension": result.coordinate_dimension,
         "iteration_nullities": result.iteration_nullities,
         "constraint_blocks": matrices_to_json(&result.constraint_blocks),
         "constraint_matrix": matrix_to_json(&result.constraint_matrix),
-        "nullspace_rows": matrix_to_json(&result.nullspace_rows),
-        "basis_matrix": matrix_to_json(&result.basis_matrix),
+        "nullspace_rows": kernel_matrix_to_json(&result.nullspace_rows),
+        "basis_matrix": kernel_matrix_to_json(&result.basis_matrix),
         "rank": result.rank,
         "nullity": result.nullity,
         "method": method,
@@ -115,7 +163,15 @@ fn kernel_to_json(result: &ConstraintKernelResult) -> Value {
         "rank_nullity_verified": result.rank_nullity_checked
             .then_some(result.rank_nullity_verified),
         "verified": verified
-    })
+    });
+    if let Some(diagnostics) = &result.numerical_diagnostics {
+        output["numerical_provenance"] = numerical_metadata(diagnostics);
+        output["exact_verified"] = json!(false);
+        output["numerical_verified"] = json!(true);
+        output["rank_source"] = json!("NumericalNullityInference");
+        output["warning"] = json!(magnetictb_linear_algebra::numerical::NUMERICAL_WARNING);
+    }
+    output
 }
 
 fn operation_records(
@@ -365,6 +421,7 @@ fn evaluate(request: &Map<String, Value>) -> ExactResult<Value> {
                 "Iterative" => ConstraintKernelMethod::Iterative,
                 "Stacked" => ConstraintKernelMethod::Stacked,
                 "Cyclotomic" | "CyclotomicExact" => ConstraintKernelMethod::Cyclotomic,
+                "NumericalReconstruction" => ConstraintKernelMethod::NumericalReconstruction,
                 method => {
                     return Err(ExactError::new(
                         "InvalidKernelMethod",
@@ -387,6 +444,16 @@ fn evaluate(request: &Map<String, Value>) -> ExactResult<Value> {
                     ));
                 }
             };
+            if method == ConstraintKernelMethod::NumericalReconstruction
+                && request
+                    .get("null_space_function")
+                    .is_some_and(|value| value.as_str() != Some("Automatic"))
+            {
+                return Err(ExactError::new(
+                    "IncompatibleOptions",
+                    "NumericalReconstruction does not accept a custom NullSpaceFunction",
+                ));
+            }
             let coordinate_dimension = size_field(request, "coordinate_dimension")?;
             let blocks = matrices_from_json(&context, required(request, "blocks")?)?;
             Ok(kernel_to_json(&solve_constraint_kernel_with_options(

@@ -39,7 +39,7 @@
               <div class="code-block"><pre><span class="code-comment locale-zh"># 创建环境并安装 wheel</span><span class="code-comment locale-en"># Create an environment and install the wheel</span>
 py -3 -m venv .venv
 .venv\Scripts\python.exe -m pip install --upgrade pip
-.venv\Scripts\python.exe -m pip install ".\magnetictb-0.1.0-cp39-abi3-PLATFORM.whl"
+.venv\Scripts\python.exe -m pip install ".\magnetictb-0.2.0-cp39-abi3-PLATFORM.whl"
 
 <span class="code-comment locale-zh"># 检查安装，然后启动本地 Web 工作台</span><span class="code-comment locale-en"># Check the installation, then start the local Web workbench</span>
 .venv\Scripts\python.exe -c "import magnetictb; print(magnetictb.__version__)"
@@ -48,7 +48,7 @@ py -3 -m venv .venv
               <div class="code-block"><pre><span class="code-comment locale-zh"># 创建环境并安装 wheel</span><span class="code-comment locale-en"># Create an environment and install the wheel</span>
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install "./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl"
+.venv/bin/python -m pip install "./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl"
 
 <span class="code-comment locale-zh"># 检查安装，然后启动本地 Web 工作台</span><span class="code-comment locale-en"># Check the installation, then start the local Web workbench</span>
 .venv/bin/python -c "import magnetictb; print(magnetictb.__version__)"
@@ -67,7 +67,7 @@ conda create -n magnetictb --override-channels -c conda-forge python=3.12 pip
 conda activate magnetictb
 
 <span class="code-comment locale-zh"># 在 wheel 所在目录运行；将 PLATFORM 替换为实际平台标记</span><span class="code-comment locale-en"># Run in the wheel directory; replace PLATFORM with its actual platform tag</span>
-python -m pip install "./magnetictb-0.1.0-cp39-abi3-PLATFORM.whl"
+python -m pip install "./magnetictb-0.2.0-cp39-abi3-PLATFORM.whl"
 
 <span class="code-comment locale-zh"># 检查当前环境能否加载 MagneticTB，再启动网页</span><span class="code-comment locale-en"># Check the MagneticTB import in this environment, then start the Web UI</span>
 python -c "import magnetictb; print(magnetictb.__version__)"
@@ -90,14 +90,14 @@ magnetictb-web</pre></div>
           <div class="section-heading"><div><p class="eyebrow">Installation · package management</p><h2><span class="locale-zh">更新、卸载与检查安装</span><span class="locale-en">Update, uninstall, and check the installation</span></h2><p class="locale-zh">以下命令中的 <code>python</code> 指已安装 MagneticTB 的环境：Conda 用户先激活环境；venv 用户使用对应的 <code>.venv</code> Python 路径。</p><p class="locale-en">Here <code>python</code> means the environment where MagneticTB is installed: activate it for Conda, or use its <code>.venv</code> Python path.</p></div></div>
           <article class="card panel compact-top"><h3><span class="locale-zh">常用 Python 安装命令</span><span class="locale-en">Common Python installation commands</span></h3>
             <div class="example-cell" data-example="1"><div class="code-block"><pre><span class="code-comment locale-zh"># 把 PLATFORM 替换为与你的 Python 和系统匹配的实际文件名</span><span class="code-comment locale-en"># Replace PLATFORM with the filename matching your Python and operating system</span>
-python -m pip install ./magnetictb-0.1.0-PLATFORM.whl</pre></div><div class="code-block output"><pre>Successfully installed magnetictb-0.1.0</pre></div><p class="locale-zh">实际 wheel 文件名必须匹配当前 Python 和操作系统。</p><p class="locale-en">The wheel filename must match the current Python and operating system.</p></div>
+python -m pip install ./magnetictb-0.2.0-PLATFORM.whl</pre></div><div class="code-block output"><pre>Successfully installed magnetictb-0.2.0</pre></div><p class="locale-zh">实际 wheel 文件名必须匹配当前 Python 和操作系统。</p><p class="locale-en">The wheel filename must match the current Python and operating system.</p></div>
             <div class="example-cell" data-example="2"><div class="code-block"><pre><span class="code-comment locale-zh"># 用新 wheel 覆盖当前安装</span><span class="code-comment locale-en"># Replace the current installation with a new wheel</span>
-python -m pip install --force-reinstall ./magnetictb-0.1.0-PLATFORM.whl</pre></div><p class="locale-zh">用于更新或重新安装同一环境中的软件包。</p><p class="locale-en">Use this to update or reinstall the package in the same environment.</p></div>
+python -m pip install --force-reinstall ./magnetictb-0.2.0-PLATFORM.whl</pre></div><p class="locale-zh">用于更新或重新安装同一环境中的软件包。</p><p class="locale-en">Use this to update or reinstall the package in the same environment.</p></div>
             <div class="example-cell" data-example="3"><div class="code-block"><pre><span class="code-comment locale-zh"># 从当前 Python 环境卸载</span><span class="code-comment locale-en"># Uninstall from the current Python environment</span>
 python -m pip uninstall magnetictb</pre></div></div>
             <div class="example-cell" data-example="4"><div class="code-block"><pre><span class="code-comment locale-zh"># 常用 Python 安装命令</span><span class="code-comment locale-en"># Common Python installation commands</span>
 import magnetictb
-print(magnetictb.__version__)</pre></div><div class="code-block output"><pre>0.1.0</pre></div></div>
+print(magnetictb.__version__)</pre></div><div class="code-block output"><pre>0.2.0</pre></div></div>
             <div class="example-cell" data-example="5"><div class="code-block"><pre><span class="code-comment locale-zh"># 在浏览器中打开 docs/user-guide/web/index.html，</span><span class="code-comment locale-en"># Open docs/user-guide/web/index.html in a browser,</span>
 <span class="code-comment locale-zh"># 或点击任意帮助页顶部的“帮助主页”。</span><span class="code-comment locale-en"># or click “Help home” at the top of any help page.</span></pre></div><p><a href="../index.html"><span class="locale-zh">打开本地 MagneticTB 帮助主页</span><span class="locale-en">Open the local MagneticTB help home</span></a></p></div>
           </article>

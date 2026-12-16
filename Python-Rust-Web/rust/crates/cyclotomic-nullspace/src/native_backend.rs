@@ -2,10 +2,12 @@
 
 use crate::error::{ExactResult, fail};
 use crate::exact::{
-    CyclotomicContext, Element, Polynomial, Rational, polynomial_extended_gcd, polynomial_mod,
-    polynomial_pad,
+    CyclotomicContext, Element, IntegerPolynomial, Polynomial, Rational, polynomial_extended_gcd,
+    polynomial_mod, polynomial_pad,
 };
 use crate::matrix::ExactMatrix;
+use num_bigint::BigInt;
+use num_traits::{One, Zero};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -151,6 +153,54 @@ trait RawDomain {
     }
     fn inverse(&mut self, value: &Self::Scalar) -> ExactResult<Self::Scalar>;
     fn negate(&self, value: &Self::Scalar) -> Self::Scalar;
+
+    fn matrix_product(
+        &mut self,
+        left: &RawMatrix<Self::Scalar>,
+        right: &RawMatrix<Self::Scalar>,
+        count: usize,
+    ) -> ExactResult<Vec<Self::Scalar>> {
+        sparse_matrix_product(self, left, right, count)
+    }
+}
+
+fn sparse_matrix_product<D: RawDomain + ?Sized>(
+    domain: &mut D,
+    left: &RawMatrix<D::Scalar>,
+    right: &RawMatrix<D::Scalar>,
+    count: usize,
+) -> ExactResult<Vec<D::Scalar>> {
+    let mut data = try_vec_filled(count, domain.zero(), "raw product shape overflows")?;
+    if count == 0 || left.columns == 0 {
+        return Ok(data);
+    }
+    let right_nz: Vec<Vec<(usize, &D::Scalar)>> = (0..right.rows)
+        .map(|row| {
+            (0..right.columns)
+                .filter_map(|col| {
+                    let val = right.at(row, col);
+                    (!domain.is_zero(val)).then_some((col, val))
+                })
+                .collect()
+        })
+        .collect();
+    for row in 0..left.rows {
+        let row_offset = row * right.columns;
+        for (inner, r_row) in right_nz.iter().enumerate() {
+            if r_row.is_empty() {
+                continue;
+            }
+            let left_value = left.at(row, inner);
+            if domain.is_zero(left_value) {
+                continue;
+            }
+            for &(column, right_value) in r_row {
+                let offset = row_offset + column;
+                data[offset] = domain.add_product(&data[offset], left_value, right_value)?;
+            }
+        }
+    }
+    Ok(data)
 }
 
 struct RationalDomain;
@@ -200,6 +250,26 @@ fn coefficient_cache_key(value: &[Rational]) -> String {
         key.push(';');
     }
     key
+}
+
+fn reduce_integer_polynomial(value: &mut IntegerPolynomial, integer_modulus: &[BigInt]) {
+    let degree = integer_modulus.len();
+    let convolution = &mut value.numerators;
+    for exponent in (degree..convolution.len()).rev() {
+        let factor = convolution[exponent].clone();
+        if factor.is_zero() {
+            continue;
+        }
+        let shift = exponent - degree;
+        for index in 0..degree {
+            if integer_modulus[index].is_one() {
+                convolution[shift + index] -= &factor;
+            } else if !integer_modulus[index].is_zero() {
+                convolution[shift + index] -= &factor * &integer_modulus[index];
+            }
+        }
+    }
+    convolution.truncate(degree);
 }
 
 struct CoefficientDomain {
@@ -368,6 +438,68 @@ impl RawDomain for CoefficientDomain {
     fn negate(&self, value: &Coefficient) -> Coefficient {
         value.iter().map(Rational::negate).collect()
     }
+
+    fn matrix_product(
+        &mut self,
+        left: &CoefficientRawMatrix,
+        right: &CoefficientRawMatrix,
+        count: usize,
+    ) -> ExactResult<Vec<Coefficient>> {
+        // Clear denominators once per input entry, not once per multiply-add.
+        // Dot products stay in the same polynomial basis and are reduced modulo
+        // the same defining polynomial exactly once at their output boundary.
+        if count == 0
+            || left.columns == 0
+            || !left
+                .data
+                .iter()
+                .chain(&right.data)
+                .flatten()
+                .any(Rational::is_big)
+        {
+            return sparse_matrix_product(self, left, right, count);
+        }
+        let modulus = &self.context.defining_polynomial;
+        if modulus.len() != self.context.degree + 1
+            || !modulus[self.context.degree].is_one()
+            || !modulus.iter().all(Rational::is_integer)
+        {
+            return sparse_matrix_product(self, left, right, count);
+        }
+        let integer_modulus: Vec<BigInt> = modulus[..self.context.degree]
+            .iter()
+            .map(|v| v.to_big_rational().to_integer())
+            .collect();
+        let prepare = |matrix: &CoefficientRawMatrix| {
+            matrix
+                .data
+                .iter()
+                .map(|value| {
+                    let integer = IntegerPolynomial::from_rationals(value);
+                    (!integer.is_zero()).then_some(integer)
+                })
+                .collect::<Vec<_>>()
+        };
+        let left_integer = prepare(left);
+        let right_integer = prepare(right);
+        let mut data = try_vec_with_capacity(count, "raw product shape overflows")?;
+        for row in 0..left.rows {
+            for column in 0..right.columns {
+                let mut sum = IntegerPolynomial::zero(2 * self.context.degree - 1);
+                for inner in 0..left.columns {
+                    if let (Some(lhs), Some(rhs)) = (
+                        &left_integer[row * left.columns + inner],
+                        &right_integer[inner * right.columns + column],
+                    ) {
+                        sum.add_assign(lhs.product(rhs), false);
+                    }
+                }
+                reduce_integer_polynomial(&mut sum, &integer_modulus);
+                data.push(sum.into_rationals()?);
+            }
+        }
+        Ok(data)
+    }
 }
 
 fn raw_identity<D: RawDomain>(domain: &D, dimension: usize) -> ExactResult<RawMatrix<D::Scalar>> {
@@ -412,36 +544,7 @@ fn raw_multiply<D: RawDomain>(
     let count = left.rows.checked_mul(right.columns).ok_or_else(|| {
         crate::ExactError::new("MalformedSerialization", "raw product shape overflows")
     })?;
-    let mut data = try_vec_filled(count, domain.zero(), "raw product shape overflows")?;
-    if count == 0 || left.columns == 0 {
-        return RawMatrix::new(left.rows, right.columns, data);
-    }
-    let right_nz: Vec<Vec<(usize, &D::Scalar)>> = (0..right.rows)
-        .map(|row| {
-            (0..right.columns)
-                .filter_map(|col| {
-                    let val = right.at(row, col);
-                    (!domain.is_zero(val)).then_some((col, val))
-                })
-                .collect()
-        })
-        .collect();
-    for row in 0..left.rows {
-        let row_offset = row * right.columns;
-        for (inner, r_row) in right_nz.iter().enumerate() {
-            if r_row.is_empty() {
-                continue;
-            }
-            let left_value = left.at(row, inner);
-            if domain.is_zero(left_value) {
-                continue;
-            }
-            for &(column, right_value) in r_row {
-                let offset = row_offset + column;
-                data[offset] = domain.add_product(&data[offset], left_value, right_value)?;
-            }
-        }
-    }
+    let data = domain.matrix_product(left, right, count)?;
     RawMatrix::new(left.rows, right.columns, data)
 }
 
@@ -633,8 +736,7 @@ fn sparse_rref_from_blocks<D: RawDomain>(
         iteration_nullities.push(columns - rank);
     }
     workspace.back_substitute(domain, &mut pivots)?;
-    let mut pivot_columns =
-        try_vec_with_capacity(rank, "sparse pivot column list overflows")?;
+    let mut pivot_columns = try_vec_with_capacity(rank, "sparse pivot column list overflows")?;
     let mut free_columns =
         try_vec_with_capacity(columns - rank, "sparse free column list overflows")?;
     for (col, slot) in pivots.iter().enumerate() {
@@ -801,9 +903,11 @@ fn raw_rref<D: RawDomain>(
             continue;
         };
         rows.swap(pivot_row, found_row);
-        let inverse = domain.inverse(&rows[pivot_row][column].clone())?;
-        for value in rows[pivot_row].iter_mut().skip(column) {
-            *value = domain.multiply(&value.clone(), &inverse)?;
+        let inverse = domain.inverse(&rows[pivot_row][column])?;
+        for value in rows[pivot_row].iter_mut().skip(column + 1) {
+            if !domain.is_zero(value) {
+                *value = domain.multiply(value, &inverse)?;
+            }
         }
         rows[pivot_row][column] = domain.one();
         let pivot_values = rows[pivot_row].clone();
@@ -815,9 +919,10 @@ fn raw_rref<D: RawDomain>(
             if domain.is_zero(&factor) {
                 continue;
             }
-            for (current, value) in candidate_values.iter_mut().enumerate().skip(column) {
-                *value =
-                    domain.subtract_product(&value.clone(), &factor, &pivot_values[current])?;
+            for (current, value) in candidate_values.iter_mut().enumerate().skip(column + 1) {
+                if !domain.is_zero(&pivot_values[current]) {
+                    *value = domain.subtract_product(value, &factor, &pivot_values[current])?;
+                }
             }
             candidate_values[column] = domain.zero();
         }
@@ -1370,10 +1475,7 @@ fn real_subfield_descriptor(
         real_descriptor_cache()
             .lock()
             .expect("real descriptor cache mutex poisoned")
-            .insert(
-                context.conductor,
-                (Arc::clone(context), descriptor.clone()),
-            );
+            .insert(context.conductor, (Arc::clone(context), descriptor.clone()));
     }
     Ok(descriptor)
 }
@@ -1442,8 +1544,11 @@ pub(crate) fn coefficient_work_plan(
         .ok_or_else(|| {
             crate::ExactError::new("MalformedSerialization", "work-plan lift matrix overflows")
         })?;
-    let mut lift_matrix =
-        try_vec_filled(lift_count, Rational::zero(), "work-plan lift matrix overflows")?;
+    let mut lift_matrix = try_vec_filled(
+        lift_count,
+        Rational::zero(),
+        "work-plan lift matrix overflows",
+    )?;
     for index in 0..full_context.degree {
         lift_matrix[index * full_context.degree + index] = Rational::one();
     }
@@ -1537,7 +1642,8 @@ pub(crate) fn sparse_exact_common_kernel(
                     .collect()
             })
             .collect();
-        let raw = sparse_common_kernel(&mut RationalDomain, coordinate_dimension, &rational_blocks)?;
+        let raw =
+            sparse_common_kernel(&mut RationalDomain, coordinate_dimension, &rational_blocks)?;
         let basis = rational_raw_to_exact(context, &raw.basis_matrix)?;
         return Ok((
             basis,

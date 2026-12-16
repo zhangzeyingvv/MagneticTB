@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "magnetictb"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python interface to the MagneticTB Rust core"
 requires-python = ">=3.9"
 license = "GPL-3.0-only"
