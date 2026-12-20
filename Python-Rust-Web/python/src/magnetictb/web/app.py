@@ -122,7 +122,7 @@ class BodyLimitMiddleware:
             try:
                 return next(iterator)
             except StopIteration:
-                return {"type": "http.request", "body": b"", "more_body": False}
+                return await receive()
 
         await self.application(scope, replay_receive, send)
 
