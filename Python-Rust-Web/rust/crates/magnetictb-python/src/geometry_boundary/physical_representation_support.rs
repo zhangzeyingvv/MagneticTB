@@ -55,6 +55,14 @@ fn exact_matrices(
         .collect()
 }
 
+fn contains_basis_symbol(value: &Value) -> bool {
+    value.get("kind").and_then(Value::as_str) == Some("symbol")
+        || value
+            .get("arguments")
+            .and_then(Value::as_array)
+            .is_some_and(|args| args.iter().any(contains_basis_symbol))
+}
+
 fn polynomial_expression(
     context: &Arc<CyclotomicContext>,
     value: &Value,
@@ -90,6 +98,12 @@ fn polynomial_expression(
                         .collect::<ExactResult<Vec<_>>>()?,
                 )),
                 "System`Power" if arguments.len() == 2 => {
+                    // A factor such as sqrt(3)^-1 is a field scalar, not a
+                    // polynomial degree. Never send variable powers down this path.
+                    if !arguments.iter().any(contains_basis_symbol) {
+                        return encoded_element_from_json(context, value)
+                            .map(PolynomialExpression::Scalar);
+                    }
                     let exponent = object(&arguments[1])?;
                     if string_field(exponent, "kind")? != "integer" {
                         return Err(ExactError::new(
